@@ -20,7 +20,7 @@ from micropen.model.runtime import MODELS_DIR, RuntimeInfo, RuntimeKind, get_run
 from micropen.paths import data_dir
 
 
-@dataclass(frozen=True)
+@dataclass
 class ModelInfo:
     """Metadata for a managed model."""
 

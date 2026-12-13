@@ -78,6 +78,15 @@ def main(argv: list[str] | None = None) -> int:
     model_sub.add_parser("chat", help="Chat with the default model.")
     model_sub.add_parser("bench", help="Run benchmark (stage 2).")
 
+    runtime = subparsers.add_parser("runtime", help="Manage local inference runtimes.")
+    runtime_sub = runtime.add_subparsers(dest="runtime_command", required=True)
+    runtime_sub.add_parser("list", help="List supported runtime types.")
+    install = runtime_sub.add_parser("install", help="Install a runtime (Ollama, LM Studio, llama.cpp).")
+    install.add_argument("kind", choices=["ollama", "lm-studio", "llama-cpp"], help="Runtime to install.")
+    runtime_sub.add_parser("start", help="Start the default runtime with the default model.")
+    runtime_sub.add_parser("stop", help="Stop the running runtime.")
+    runtime_sub.add_parser("status", help="Show runtime status.")
+
     doc = subparsers.add_parser("doc", help="Manage document folders.")
     doc_sub = doc.add_subparsers(dest="doc_command", required=True)
     doc_sub.add_parser("folders", help="List allowed document folders.")
@@ -134,6 +143,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "model":
         return _model_cmd(args)
+
+    if args.command == "runtime":
+        return _runtime_cmd(args)
 
     if args.command == "doc":
         return _doc_cmd(args)
@@ -452,6 +464,115 @@ def _model_cmd(args) -> int:
 
     if args.model_command == "bench":
         print("Benchmark harness lands in stage 2.")
+        return 0
+
+    return 1
+
+
+def _runtime_cmd(args) -> int:
+    """Manage local inference runtimes (Ollama, LM Studio, llama.cpp)."""
+    import subprocess
+    import sys
+    import platform
+    from pathlib import Path
+
+    if args.runtime_command == "list":
+        print("Supported runtimes:")
+        print("  ollama       - Ollama (https://ollama.com) - Recommended, easy install")
+        print("  lm-studio    - LM Studio (https://lmstudio.ai) - GUI + API server")
+        print("  llama-cpp    - llama.cpp server (https://github.com/ggerganov/llama.cpp) - Lightweight")
+        return 0
+
+    if args.runtime_command == "install":
+        kind = args.kind
+        system = platform.system().lower()
+
+        if kind == "ollama":
+            if system == "linux":
+                print("Installing Ollama...")
+                print("Run: curl -fsSL https://ollama.com/install.sh | sh")
+                print("Then start with: ollama serve")
+                return 0
+            elif system == "darwin":
+                print("Install Ollama from https://ollama.com/download or: brew install ollama")
+                return 0
+            elif system == "windows":
+                print("Download Ollama from https://ollama.com/download/windows")
+                return 0
+        elif kind == "lm-studio":
+            print("LM Studio is a GUI application. Download from https://lmstudio.ai")
+            print("After installing, enable 'Developer' mode and start the local server.")
+            return 0
+        elif kind == "llama-cpp":
+            print("llama.cpp server requires building from source or downloading a release.")
+            print("See: https://github.com/ggerganov/llama.cpp")
+            print("Quick start (Linux/macOS):")
+            print("  git clone https://github.com/ggerganov/llama.cpp")
+            print("  cd llama.cpp && make LLAMA_CURL=1")
+            print("  ./server -m <model.gguf> -c 4096")
+            return 0
+
+        print(f"Install instructions for {kind} not available for {system}.")
+        return 1
+
+    if args.runtime_command == "start":
+        # Start the default runtime with the default model
+        from .model import detect_runtimes, create_client
+        from .model.manager import ModelManager
+
+        runtimes = detect_runtimes()
+        if not runtimes:
+            print("No runtime detected. Install one first:")
+            print("  micro-pen runtime install ollama")
+            return 1
+
+        manager = ModelManager()
+        default_model = manager.get_default_model()
+        if not default_model:
+            print("No default model selected. Download and select one first:")
+            print("  micro-pen model download qwen3-4b-q4_k_m")
+            print("  micro-pen model select qwen3-4b-q4_k_m")
+            return 1
+
+        # For now, just show how to start the server
+        runtime = runtimes[0]
+        model_path = manager.get_model_path(default_model.name)
+        print(f"To start {runtime.name} with {default_model.name}:")
+        if runtime.kind.value == "ollama":
+            print(f"  ollama serve &")
+            print(f"  ollama create micro-pen-model -f '{model_path}'")
+            print(f"  ollama run micro-pen-model")
+        elif runtime.kind.value == "llama_cpp":
+            print(f"  llama-server -m '{model_path}' -c 4096 --host 127.0.0.1 --port 8080")
+        else:
+            print(f"  Start {runtime.name} and load the model manually.")
+        return 0
+
+    if args.runtime_command == "stop":
+        print("Runtime stop not yet implemented. Kill the process manually (ollama, llama-server, etc.)")
+        return 0
+
+    if args.runtime_command == "status":
+        from .model import detect_runtimes
+        from .model.manager import ModelManager
+
+        runtimes = detect_runtimes(include_cloud=True)
+        if not runtimes:
+            print("No runtimes detected.")
+        else:
+            for r in runtimes:
+                status = "running" if r.models else "no models loaded"
+                print(f"  {r.kind.value}: {r.name} at {r.base_url} ({status})")
+                if r.models:
+                    for m in r.models[:3]:
+                        print(f"    - {m}")
+
+        manager = ModelManager()
+        default = manager.get_default_model()
+        if default:
+            print(f"\nDefault model: {default.name} ({default.filename})")
+        else:
+            print("\nNo default model selected.")
         return 0
 
     return 1
