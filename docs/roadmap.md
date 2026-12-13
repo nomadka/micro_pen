@@ -51,31 +51,49 @@ Acceptance checks:
 Goals:
 
 1. **Model runtime adapter.** Detect and talk to a local Ollama, LM Studio or
-   llama.cpp server on `127.0.0.1`. Never fall back to a cloud API.
-2. **Benchmark harness.** A reproducible set of form snapshots and expected
-   mappings. Measure field accuracy, refusal accuracy, latency, memory and CPU
-   use on this machine. Produce a short report in `micro_pen_meta/`.
+   llama.cpp server on `127.0.0.1`. Also support opt-in cloud runtimes with
+   explicit per-connection warnings. Never fall back to cloud silently. Always
+   prefer local runtime for high-sensitivity data. Try VRAM first, fall back to
+   CPU; surface where the model is running to the user.
+2. **Benchmark harness (deferred to later sub-stage).** A reproducible set of
+   form snapshots and expected mappings. Measure field accuracy, refusal
+   accuracy, latency, memory and CPU use on this machine. Produce a short
+   report in `micro_pen_meta/`.
 3. **Default model choice.** Benchmark the three candidates and pick a default
    plus a smaller CPU fallback.
 4. **Model-assisted mapping.** Use the model only for fields the deterministic
    mapper leaves unresolved. Constrain its output with a JSON schema. Validate
    every proposal in Python. It gets no tools and cannot apply actions.
-5. **Document reading.** A folder allowlist with read-only access, explicit
-   per-use grants, and a preview of what will be read. Documents remain
-   references in the profile; no silent scanning.
+5. **Document reading and upload.** A folder allowlist with read-only access,
+   explicit per-use grants, and a preview of what will be read. For file upload
+   fields, the agent identifies the right document from allowed directories and
+   prompts the user if no related document exists. Documents remain references
+   in the profile; no silent scanning.
 6. **Chat.** Replace the deterministic fallback with a local conversation that
    can explain plans and profile values, while still refusing unsafe actions.
-7. **Docs and meta.** Update install, privacy, how-it-works, profile and the
+7. **CLI interface.** The entire agent (profile, fill, model, documents, chat)
+   must be usable from a terminal for programmers.
+8. **Model management in micro pen.** User selects and downloads models through
+   the micro pen interface (CLI and panel). Weights stored in a freely
+   accessible path under the micro pen data directory. User can download
+   multiple models and switch between them. No external provider UIs required.
+9. **Docs and meta.** Update install, privacy, how-it-works, profile and the
    stage-2 status file.
 
 Acceptance checks:
 
 - [ ] The daemon works with no model installed (deterministic fallback).
 - [ ] A model can be selected and tested entirely offline.
-- [ ] Benchmark results and the chosen default are recorded.
+- [ ] Benchmark results and the chosen default are recorded (later sub-stage).
 - [ ] Model output cannot bypass sensitivity, refusal or review rules.
 - [ ] The model has no network, file or browser tools.
 - [ ] Document access requires an explicit folder grant and is read-only.
+- [ ] File upload: agent proposes document from allowed folders, prompts if none.
+- [ ] Only payment checkboxes are refused; other checkboxes are handled.
+- [ ] Cloud runtime opt-in with explicit warning every connection.
+- [ ] VRAM preferred, CPU fallback; user informed of runtime device.
+- [ ] Full CLI access to all daemon features.
+- [ ] Model download/management via micro pen CLI and panel.
 - [ ] Existing stage-1 tests still pass.
 - [ ] Chrome and Firefox builds still work.
 

@@ -2,11 +2,7 @@
 
 **As of:** 2026-12-13
 **Stage:** 1 — foundation — **complete**
-**Next stage:** 2 — local model, benchmark and document access
-**Git:** `main` is pushed to
-[github.com/nomadka/micro_pen](https://github.com/nomadka/micro_pen). The stage-1
-commit sits on top of the repository's initial README/LICENSE commit. The author
-is `nomadka <99560125+nomadka@users.noreply.github.com>`.
+**Next stage:** 2 — local model, benchmark, document access, CLI, model management
 
 ## What works
 
@@ -19,7 +15,8 @@ is `nomadka <99560125+nomadka@users.noreply.github.com>`.
 - Autocomplete, identifier-alias and label-synonym matching.
 - Real dropdown/radio option matching, country lookup and locale-aware dates.
 - Refusal rules for passwords, payment data, identity numbers, consent,
-  checkboxes and file uploads.
+  **payment checkboxes** and file uploads.
+- **Other checkboxes handled (proposed from profile preferences, user reviews).**
 - Chrome side panel and Firefox sidebar built from one WXT source tree.
 - Review card with per-row selection; high-sensitivity rows start unticked.
 - Native value setting, `input`/`change` events and read-back verification.
@@ -76,10 +73,15 @@ Node is 22.22.1.
 
 ## Next actions
 
-1. Ask the user for the remote git repository URL.
-2. Optionally set the user's git identity and amend the initial commit author.
-3. Push the initial commit.
-4. Start stage 2 with the model runtime adapter and benchmark harness.
-5. Test the daemon and extension on Windows and macOS when those machines are
+1. Start stage 2 with expanded scope:
+   - Model runtime adapter (Ollama, LM Studio, llama.cpp + opt-in cloud with warnings)
+   - VRAM-first with CPU fallback; device visibility in UI/CLI
+   - Full CLI interface for all daemon features
+   - Model management inside micro pen (download/select/switch via CLI/panel)
+   - Document reading + file upload (agent proposes from allowed folders)
+   - Checkbox handling: only payment checkboxes refused
+   - Benchmark harness (deferred sub-stage)
+   - Local chat with model
+2. Test the daemon and extension on Windows and macOS when those machines are
    available.
-6. Decide how model files are obtained and licensed (see `DECISIONS.md`).
+3. Decide how model files are obtained and licensed (see `DECISIONS.md`).

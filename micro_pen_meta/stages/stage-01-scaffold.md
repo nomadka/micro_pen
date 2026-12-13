@@ -203,6 +203,9 @@ expected output. `doctor` correctly reported no local model runtime.
 - Firefox Android is not supported; lint warns about its lower minimum version.
 - The GitHub repository provides an MIT `LICENSE` (copyright 2026 nomadka);
   `pyproject.toml` declares MIT.
+- **Stage 1 refuses all checkboxes.** Stage 2 will change this: only payment
+  checkboxes refused; other checkboxes handled by micro pen (proposed from
+  profile preferences, user reviews).
 
 ## Known gaps
 

@@ -13,16 +13,23 @@ stage file.
 ## P1 — stage 2
 
 - [ ] Model runtime adapter: Ollama `/api`, LM Studio `/v1`, llama.cpp server.
-- [ ] Runtime discovery and `micro-pen doctor` model details.
-- [ ] Benchmark fixtures: form snapshots + expected mappings/refusals.
-- [ ] Benchmark runner with accuracy, refusal, JSON validity, latency, RAM.
-- [ ] Benchmark Qwen3-4B, Gemma 3 4B and Granite 4.0 Micro.
+- [ ] Cloud runtime opt-in: OpenAI-compatible endpoint with explicit per-connection warning.
+- [ ] VRAM-first load with CPU fallback; surface device in UI/CLI (`doctor`, panel status).
+- [ ] Runtime discovery and `micro-pen doctor --model` details.
+- [ ] Benchmark fixtures: form snapshots + expected mappings/refusals (deferred sub-stage).
+- [ ] Benchmark runner with accuracy, refusal, JSON validity, latency, RAM (deferred).
+- [ ] Benchmark Qwen3-4B, Gemma 3 4B and Granite 4.0 Micro (deferred).
 - [ ] Choose default model and CPU fallback; record licences.
 - [ ] JSON-schema-constrained proposal endpoint.
 - [ ] Deterministic validation of every model proposal.
 - [ ] Model chat with deterministic fallback.
 - [ ] Folder allowlist, read-only document access, per-use grants.
 - [ ] Document reference preview (what will be read, why).
+- [ ] File upload: agent identifies document from allowed folders, prompts if none.
+- [ ] Checkbox handling: only payment checkboxes refused; other checkboxes handled.
+- [ ] Full CLI interface for all daemon features (profile, fill, model, docs, chat, bench).
+- [ ] Model management in micro pen: download/select/switch models via CLI and panel,
+    weights stored in micro pen data directory.
 - [ ] Update privacy/how-it-works/install docs and stage-2 meta files.
 
 ## P1 — quality and safety

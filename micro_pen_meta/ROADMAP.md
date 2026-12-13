@@ -28,7 +28,7 @@ tracks stage state and acceptance checks.
 - [x] Demo and template profiles parse.
 - [x] Names remain separate and compose correctly in both orders.
 - [x] High-sensitivity facts require per-use approval.
-- [x] Passwords, payment data, consent, checkboxes and uploads are refused.
+- [x] Passwords, payment data, consent, **checkboxes and uploads are refused**.
 - [x] Chrome and Firefox builds succeed.
 - [x] Extension service worker connects to the daemon.
 - [x] Plan, verification, screenshot and chat work over the real protocol.
@@ -45,24 +45,41 @@ tracks stage state and acceptance checks.
 
 ### Work items
 
-1. Runtime adapter for Ollama, LM Studio and llama.cpp on loopback.
-2. Offline benchmark harness with fixed fixtures and a recorded report.
-3. Benchmark three candidates; choose default and CPU fallback.
-4. Model-assisted mapping for low-confidence/unresolved fields.
-5. JSON-schema-constrained output and Python validation.
-6. Local chat with the model; deterministic fallback stays.
-7. Folder allowlist and read-only document access with per-use grants.
-8. Docs, privacy review and meta updates.
+1. Runtime adapter for Ollama, LM Studio and llama.cpp on loopback. Also support
+   opt-in cloud runtimes with explicit per-connection warnings. Prefer local.
+   Try VRAM first, fall back to CPU; surface device to user.
+2. Runtime discovery and `micro-pen doctor` model details.
+3. Benchmark fixtures: form snapshots + expected mappings/refusals (deferred sub-stage).
+4. Benchmark runner with accuracy, refusal, JSON validity, latency, RAM (deferred).
+5. Benchmark Qwen3-4B, Gemma 3 4B and Granite 4.0 Micro (deferred).
+6. Choose default model and CPU fallback; record licences.
+7. JSON-schema-constrained proposal endpoint.
+8. Deterministic validation of every model proposal.
+9. Model chat with deterministic fallback.
+10. Folder allowlist, read-only document access, per-use grants.
+11. Document reference preview (what will be read, why).
+12. File upload: agent identifies document from allowed folders, prompts if none.
+13. Checkbox handling: only payment checkboxes refused; other checkboxes handled.
+14. Full CLI interface for all daemon features.
+15. Model management in micro pen: download/select/switch models via CLI and panel,
+    weights stored in micro pen data directory.
+16. Update privacy/how-it-works/install/docs and stage-2 meta files.
 
 ### Acceptance checks
 
 - [ ] No model is required for the app to work.
-- [ ] No cloud fallback exists.
+- [ ] No cloud fallback exists without explicit opt-in and warning.
 - [ ] Model output cannot bypass refusal, sensitivity or review rules.
 - [ ] Model has no tools and cannot execute or submit.
-- [ ] Benchmark accuracy, refusal, JSON validity, latency and memory recorded.
+- [ ] Benchmark accuracy, refusal, JSON validity, latency and memory recorded (later).
 - [ ] Default model and fallback chosen with licence notes.
 - [ ] Folder access is explicit, read-only and revocable.
+- [ ] File upload proposes document from allowed folders, prompts if none.
+- [ ] Only payment checkboxes refused; other checkboxes handled.
+- [ ] Cloud runtime opt-in with explicit warning every connection.
+- [ ] VRAM preferred, CPU fallback; user informed of runtime device.
+- [ ] Full CLI access to all daemon features.
+- [ ] Model download/management via micro pen CLI and panel.
 - [ ] Stage-1 tests and both builds still pass.
 
 ## Stage 3 — richer forms and documents — later

@@ -198,10 +198,80 @@ files and third-party assets keep their own licences, which are recorded with
 the stage-2 benchmark. Changing the licence later means changing both the root
 `LICENSE` and the package metadata.
 
-## Open decisions
+## D-018 — Checkbox handling: only payment checkboxes refused
 
-- How model files are obtained, licensed and verified.
-- Whether to encrypt the audit database/screenshots at rest by default.
-- Site-memory format, opt-in UX and expiry.
-- Windows/macOS CI or hardware test matrix.
-- Signed-package distribution and update channel.
+**Accepted 2026-12-13.**
+
+Only payment-related checkboxes are refused by the mapper. Other checkboxes
+(e.g., newsletter opt-in, feature toggles, terms acceptance that is not
+payment-related) are handled by micro pen: the deterministic mapper or model
+proposes a value (checked/unchecked) based on profile preferences, and the
+user reviews it in the panel.
+
+**Consequences:** reduces manual work for common checkboxes while keeping
+payment consent human-controlled. Profile needs a way to express checkbox
+preferences (e.g., `preferences.newsletter: false`).
+
+## D-019 — Opt-in cloud runtimes with explicit warnings
+
+**Accepted 2026-12-13.**
+
+Users may configure a cloud LLM endpoint (OpenAI-compatible API) as an
+alternative runtime. Every connection attempt shows a clear warning:
+"This will send your request to a remote server. High-sensitivity data may
+leave your machine. Continue?" Local runtime is always preferred and default.
+Cloud runtimes are never auto-selected.
+
+**Consequences:** adds network capability but keeps it opt-in and transparent.
+Profile facts are still only sent for unresolved fields (minimal context).
+Audit log records cloud vs local usage.
+
+## D-020 — VRAM-first with CPU fallback; device visibility
+
+**Accepted 2026-12-13.**
+
+The model runtime adapter tries to load the model on VRAM (GPU) first. If
+out of memory or no GPU, it falls back to CPU. The UI and CLI always show
+where the model is currently running (e.g., "Qwen3-4B on VRAM (3.2 GB)" or
+"Gemma 3 4B on CPU"). User can force CPU mode.
+
+**Consequences:** best performance by default, graceful degradation, no silent
+CPU fallback that surprises the user.
+
+## D-021 — File upload: agent proposes document from allowed folders
+
+**Accepted 2026-12-13.**
+
+For file upload fields, the agent searches allowed document folders for a
+matching file (by name, type, profile reference). If one strong match exists,
+it proposes that file for upload. If multiple or none, it prompts the user
+to choose. The user must confirm every upload.
+
+**Consequences:** reduces manual file picking for common cases (CV, ID scan)
+while keeping user control. No silent uploads.
+
+## D-022 — Full CLI interface
+
+**Accepted 2026-12-13.**
+
+All daemon features (profile CRUD, fill planning, model management, document
+grants, chat, benchmark) are accessible via `micro-pen` CLI. Programmers can
+script form fills, test mappings, and manage models without the browser.
+
+**Consequences:** CLI becomes a first-class client alongside the extension.
+Shared internal API between CLI and WebSocket handlers.
+
+## D-023 — Model management inside micro pen
+
+**Accepted 2026-12-13.**
+
+Models are downloaded, listed, and switched via micro pen (CLI and panel).
+Weights stored under the micro pen data directory (e.g., `models/`). No
+external provider UIs (Ollama web UI, LM Studio app) required. Micro pen
+handles GGUF/HF downloads, quantization selection, and model registry.
+
+**Consequences:** self-contained model management. Adds download/verify logic
+and disk usage tracking. User can have multiple models for different purposes
+(speed vs accuracy, multilingual vs code).
+
+## Open decisions
