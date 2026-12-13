@@ -13,6 +13,15 @@ from pathlib import Path
 
 from . import __version__
 from .bootstrap import ensure_profile
+from .model import (
+    ModelManager,
+    RuntimeKind,
+    detect_runtimes,
+    get_runtime_info,
+    create_client,
+    ModelError,
+)
+from .model.manager import KNOWN_MODELS
 from .paths import data_dir, profile_path
 from .profile.parser import ProfileError, load_profile
 from .runtime import find_free_port, load_or_create_token, write_runtime
@@ -41,10 +50,39 @@ def main(argv: list[str] | None = None) -> int:
     subparsers.add_parser("bench", help="Model benchmark (stage 2).")
     subparsers.add_parser("version", help="Print the version.")
 
-    profile = subparsers.add_parser("profile", help="Inspect the profile.")
+    profile = subparsers.add_parser("profile", help="Inspect and manage the profile.")
     profile_sub = profile.add_subparsers(dest="profile_command", required=True)
     show = profile_sub.add_parser("show", help="Show a profile summary and its keys.")
     show.add_argument("--reveal", action="store_true", help="Show sensitive values too.")
+    profile_sub.add_parser("keys", help="List all fact keys.")
+    profile_sub.add_parser("validate", help="Validate the profile and exit non-zero on errors.")
+
+    model = subparsers.add_parser("model", help="Manage local models and runtimes.")
+    model_sub = model.add_subparsers(dest="model_command", required=True)
+    model_sub.add_parser("list", help="List downloaded models.")
+    model_sub.add_parser("runtimes", help="Detect available runtimes.")
+    download = model_sub.add_parser("download", help="Download a known model.")
+    download.add_argument("key", help="Model key (e.g., qwen3-4b-q4_k_m).")
+    select = model_sub.add_parser("select", help="Set the default model.")
+    select.add_argument("name", help="Model name or key.")
+    remove = model_sub.add_parser("remove", help="Remove a downloaded model.")
+    remove.add_argument("name", help="Model name or key.")
+    model_sub.add_parser("chat", help="Chat with the default model.")
+    model_sub.add_parser("bench", help="Run benchmark (stage 2).")
+
+    doc = subparsers.add_parser("doc", help="Manage document folders.")
+    doc_sub = doc.add_subparsers(dest="doc_command", required=True)
+    doc_sub.add_parser("folders", help="List allowed document folders.")
+    doc_list = doc_sub.add_parser("list", help="List files in a folder.")
+    doc_list.add_argument("path", help="Folder path.")
+    doc_list.add_argument("--recursive", action="store_true", default=True)
+    doc_list.add_argument("--ext", action="append", help="File extension filter (e.g., .pdf).")
+
+    fill = subparsers.add_parser("fill", help="Plan and apply a fill from a local form file.")
+    fill.add_argument("file", help="HTML file with a form.")
+    fill.add_argument("--apply", action="store_true", help="Apply the plan (requires --confirm).")
+    fill.add_argument("--confirm", action="store_true", help="Confirm all proposals.")
+    fill.add_argument("--out", help="Output file for applied HTML.")
 
     args = parser.parse_args(argv)
     if args.data_dir:
@@ -81,6 +119,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "profile" and args.profile_command == "show":
         return _show_profile(reveal=args.reveal)
+    if args.command == "profile" and args.profile_command == "keys":
+        return _profile_keys()
+    if args.command == "profile" and args.profile_command == "validate":
+        return _profile_validate()
+
+    if args.command == "model":
+        return _model_cmd(args)
+
+    if args.command == "doc":
+        return _doc_cmd(args)
+
+    if args.command == "fill":
+        return _fill_cmd(args)
 
     parser.print_help()
     return 1
@@ -150,6 +201,181 @@ def _show_profile(reveal: bool) -> int:
     return 0
 
 
+def _profile_keys() -> int:
+    path = profile_path()
+    if not path.is_file():
+        print(f"No profile at {path}. Run: micro-pen init")
+        return 1
+    try:
+        profile = load_profile(path)
+    except ProfileError as exc:
+        print(f"Cannot read profile: {exc}")
+        return 1
+    for key in sorted(profile.facts):
+        print(key)
+    return 0
+
+
+def _profile_validate() -> int:
+    path = profile_path()
+    if not path.is_file():
+        print(f"No profile at {path}. Run: micro-pen init")
+        return 1
+    try:
+        profile = load_profile(path)
+    except ProfileError as exc:
+        print(f"Invalid profile: {exc}")
+        return 1
+    if profile.warnings:
+        print("Warnings:")
+        for w in profile.warnings:
+            print(f"  - {w}")
+        return 1
+    print(f"Profile valid: {len(profile.facts)} facts")
+    return 0
+
+
+def _model_cmd(args) -> int:
+    manager = ModelManager()
+    if args.model_command == "list":
+        models = manager.list_models()
+        if not models:
+            print("No models downloaded. Use 'micro-pen model download <key>'.")
+            return 0
+        for m in models:
+            default = " (default)" if m.is_default else ""
+            print(f"  {m.name} [{m.filename}] {m.size_bytes // 1024 // 1024} MB {m.quantization}{default}")
+        return 0
+
+    if args.model_command == "runtimes":
+        runtimes = detect_runtimes(include_cloud=True)
+        if not runtimes:
+            print("No runtimes detected. Install Ollama, LM Studio, or llama.cpp server.")
+            return 0
+        for r in runtimes:
+            warning = " [CLOUD - data leaves your machine]" if r.requires_warning else ""
+            print(f"  {r.kind.value}: {r.name} at {r.base_url} (device: {r.device or 'unknown'}){warning}")
+            if r.models:
+                for m in r.models[:5]:
+                    print(f"    - {m}")
+                if len(r.models) > 5:
+                    print(f"    ... and {len(r.models) - 5} more")
+        return 0
+
+    if args.model_command == "download":
+        print(f"Downloading {args.key}...")
+        try:
+            def progress(downloaded, total):
+                if total > 0:
+                    pct = downloaded * 100 // total
+                    print(f"\r  {pct}% ({downloaded // 1024 // 1024} / {total // 1024 // 1024} MB)", end="", flush=True)
+                else:
+                    print(f"\r  {downloaded // 1024 // 1024} MB downloaded", end="", flush=True)
+            model_info = manager.download_model(args.key, progress_callback=progress)
+            print(f"\n  Done: {model_info.name} ({model_info.size_bytes // 1024 // 1024} MB)")
+            return 0
+        except Exception as e:
+            print(f"\n  Error: {e}")
+            return 1
+
+    if args.model_command == "select":
+        if manager.set_default(args.name):
+            m = manager.get_default_model()
+            print(f"Default model: {m.name}" if m else "Default set")
+            return 0
+        print(f"Model not found: {args.name}")
+        return 1
+
+    if args.model_command == "remove":
+        if manager.remove_model(args.name):
+            print(f"Removed: {args.name}")
+            return 0
+        print(f"Model not found: {args.name}")
+        return 1
+
+    if args.model_command == "chat":
+        runtimes = detect_runtimes()
+        if not runtimes:
+            print("No local runtime available. Install Ollama, LM Studio, or llama.cpp server.")
+            return 1
+        runtime = runtimes[0]
+        model_name = runtime.models[0] if runtime.models else "default"
+        print(f"Chatting with {runtime.name} ({model_name}) on {runtime.device or 'unknown'}. Ctrl+C to exit.")
+        client = create_client(runtime.kind, model_name, runtime.base_url)
+        while True:
+            try:
+                user = input("> ")
+                if not user.strip():
+                    continue
+                reply = client.chat(user)
+                print(reply)
+            except (KeyboardInterrupt, EOFError):
+                print()
+                break
+            except ModelError as e:
+                print(f"Error: {e}")
+        return 0
+
+    if args.model_command == "bench":
+        print("Benchmark harness lands in stage 2.")
+        return 0
+
+    return 1
+
+
+def _doc_cmd(args) -> int:
+    if args.doc_command == "folders":
+        try:
+            profile = load_profile(profile_path())
+            if not profile.documents:
+                print("No document folders configured. Add to profile.md under 'documents:'.")
+                return 0
+            for d in profile.documents:
+                status = "granted" if d.granted else "pending"
+                print(f"  {d.label}: {d.path} [{status}]")
+        except ProfileError as e:
+            print(f"Error: {e}")
+            return 1
+        return 0
+
+    if args.doc_command == "list":
+        from pathlib import Path
+        path = Path(args.path).expanduser()
+        if not path.exists() or not path.is_dir():
+            print(f"Not a directory: {path}")
+            return 1
+        extensions = set(args.ext or [])
+        for entry in path.rglob("*") if args.recursive else path.iterdir():
+            if not entry.is_file():
+                continue
+            if extensions and entry.suffix.lower() not in extensions:
+                continue
+            stat = entry.stat()
+            print(f"  {entry.name} ({stat.st_size} bytes)")
+        return 0
+
+    return 1
+
+
+def _fill_cmd(args) -> int:
+    from pathlib import Path
+    from .fill.mapper import Mapper
+    from .profile.parser import load_profile
+
+    file_path = Path(args.file).expanduser()
+    if not file_path.is_file():
+        print(f"File not found: {file_path}")
+        return 1
+
+    html = file_path.read_text(encoding="utf-8")
+    profile = load_profile(profile_path())
+    mapper = Mapper(profile)
+    print(f"Would fill form from {file_path}")
+    print("Full form parsing requires the browser extension (reader.ts).")
+    print("Use 'micro-pen serve' and the extension side panel for real fills.")
+    return 0
+
+
 def _doctor() -> int:
     ok = True
     print(f"micro pen {__version__}")
@@ -187,38 +413,26 @@ def _doctor() -> int:
     print(f"  [{'ok' if free else 'warn'}] port 8765 {'is free' if free else 'is busy'}")
 
     print("  local model runtimes:")
-    for name, url, list_key in (
-        ("Ollama", "http://127.0.0.1:11434/api/tags", "models"),
-        ("LM Studio", "http://127.0.0.1:1234/v1/models", "data"),
-        ("llama.cpp", "http://127.0.0.1:8080/health", None),
-    ):
-        available, detail = _probe(url, list_key)
-        if available:
-            print(f"    [ok] {name}: {detail}")
-        else:
-            print(f"    [--] {name}: not running")
-    print("  [--] model integration arrives in stage 2")
+    runtimes = detect_runtimes(include_cloud=True)
+    if not runtimes:
+        print("    [--] none detected")
+    for r in runtimes:
+        status = "ok" if not r.requires_warning else "warn"
+        warning = " [CLOUD - data leaves your machine]" if r.requires_warning else ""
+        models_str = f", {len(r.models)} model(s)" if r.models else ""
+        print(f"    [{status}] {r.name} at {r.base_url} (device: {r.device or 'unknown'}){models_str}{warning}")
+
+    manager = ModelManager()
+    models = manager.list_models()
+    default = manager.get_default_model()
+    if models:
+        print(f"  [ok] {len(models)} model(s) downloaded, default: {default.name if default else 'none'}")
+    else:
+        print("  [--] no models downloaded")
+        print("         Run 'micro-pen model download <key>' to get one.")
+        print(f"         Known: {', '.join(KNOWN_MODELS.keys())}")
+
     return 0 if ok else 1
-
-
-def _probe(url: str, list_key: str | None) -> tuple[bool, str]:
-    try:
-        with urllib.request.urlopen(url, timeout=0.5) as response:
-            if response.status != 200:
-                return False, ""
-            body = response.read(64 * 1024)
-    except Exception:
-        return False, ""
-    if not list_key:
-        return True, "reachable"
-    try:
-        data = json.loads(body)
-    except ValueError:
-        return True, "reachable"
-    items = data.get(list_key) if isinstance(data, dict) else None
-    if isinstance(items, list):
-        return True, f"{len(items)} model(s)"
-    return True, "reachable"
 
 
 if __name__ == "__main__":

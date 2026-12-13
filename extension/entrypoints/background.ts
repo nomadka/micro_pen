@@ -303,6 +303,94 @@ async function handle(message: Record<string, any>): Promise<Record<string, any>
       return { ok: true, screenshot: response };
     }
 
+    // --- Stage 2: Model runtime handlers ---
+
+    case "model.runtimes": {
+      const daemon = await getClient();
+      const response = await daemon.request("runtime.list", {
+        include_cloud: message.includeCloud ?? false,
+        cloud_url: message.cloudUrl ?? null,
+      });
+      return { ok: true, runtimes: response.runtimes, current: response.current };
+    }
+
+    case "model.list": {
+      const daemon = await getClient();
+      const response = await daemon.request("model.list");
+      return { ok: true, models: response.models, default: response.default, total_size_bytes: response.total_size_bytes };
+    }
+
+    case "model.download": {
+      const daemon = await getClient();
+      const response = await daemon.request("model.download", { key: message.key }, 600000);
+      return { ok: response.success, model: response.model, error: response.error };
+    }
+
+    case "model.select": {
+      const daemon = await getClient();
+      const response = await daemon.request("model.select", { name: message.name });
+      return { ok: response.ok, model: response.model, error: response.error };
+    }
+
+    case "model.remove": {
+      const daemon = await getClient();
+      const response = await daemon.request("model.remove", { name: message.name });
+      return { ok: response.ok };
+    }
+
+    case "model.propose": {
+      const daemon = await getClient();
+      const response = await daemon.request(
+        "model.propose",
+        {
+          snapshot: message.snapshot,
+          unresolved: message.unresolved,
+          model_name: message.modelName ?? null,
+          force_cpu: message.forceCpu ?? false,
+        },
+        120000,
+      );
+      return { ok: true, proposals: response.proposals, model_name: response.model_name, runtime_device: response.runtime_device };
+    }
+
+    case "chat.message": {
+      const daemon = await getClient();
+      const response = await daemon.request("chat.message", { text: String(message.text ?? ""), profile_summary: message.profileSummary ?? null });
+      return { ok: true, reply: response.reply };
+    }
+
+    // --- Stage 2: Document handlers ---
+
+    case "doc.folders": {
+      const daemon = await getClient();
+      const response = await daemon.request("document.folders");
+      return { ok: true, folders: response.folders };
+    }
+
+    case "doc.list": {
+      const daemon = await getClient();
+      const response = await daemon.request("document.list", {
+        path: message.path,
+        recursive: message.recursive ?? true,
+        extensions: message.extensions ?? null,
+      });
+      return { ok: true, files: response.files };
+    }
+
+    case "file.upload.propose": {
+      const daemon = await getClient();
+      const response = await daemon.request("file.upload.propose", { label: message.label });
+      return { ok: true, ...response };
+    }
+
+    // --- Stage 2: Doctor ---
+
+    case "doctor": {
+      const daemon = await getClient();
+      const response = await daemon.request("doctor");
+      return { ok: true, ...response };
+    }
+
     default:
       return { ok: false, error: `Unknown action: ${message.kind}` };
   }

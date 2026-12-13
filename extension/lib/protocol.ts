@@ -3,7 +3,7 @@
  * Keep this in sync with daemon/src/micropen/protocol.py.
  */
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 export type Sensitivity = "low" | "medium" | "high";
 
@@ -95,3 +95,153 @@ export type ProfileSummary = {
   warnings: string[];
   sections: Record<string, number>;
 };
+
+// --- Stage 2 types ---
+
+export type ModelInfo = {
+  kind: "ollama" | "lm_studio" | "llama_cpp" | "cloud" | "none";
+  name: string;
+  base_url: string;
+  version?: string | null;
+  models: string[];
+  device?: string | null;
+  vram_free_mb?: number | null;
+  ram_free_mb?: number | null;
+  requires_warning: boolean;
+};
+
+export type ModelProposal = {
+  field_id: string;
+  value: string;
+  confidence: number;
+  reasoning?: string | null;
+};
+
+export type ModelProposeRequest = {
+  snapshot: PageSnapshot;
+  unresolved: Unresolved[];
+  model_name?: string | null;
+  force_cpu?: boolean;
+};
+
+export type ModelProposeResponse = {
+  proposals: ModelProposal[];
+  model_name: string;
+  runtime_device: string;
+  raw_response: string;
+};
+
+export type ChatMessage = {
+  text: string;
+  profile_summary?: Record<string, unknown> | null;
+};
+
+export type ChatResponse = {
+  reply: string;
+};
+
+export type DocumentFolder = {
+  path: string;
+  label: string;
+  granted: boolean;
+};
+
+export type DocumentGrantRequest = {
+  path: string;
+  grant: boolean;
+};
+
+export type DocumentFile = {
+  path: string;
+  name: string;
+  size_bytes: number;
+  mime_type?: string | null;
+  modified_at: string;
+};
+
+export type DocumentListRequest = {
+  path: string;
+  recursive?: boolean;
+  extensions?: string[];
+};
+
+export type DocumentListResponse = {
+  files: DocumentFile[];
+};
+
+export type FileUploadProposal = {
+  field_id: string;
+  label: string;
+  proposed_file?: DocumentFile | null;
+  alternatives: DocumentFile[];
+  requires_confirmation: boolean;
+};
+
+export type RuntimeListResponse = {
+  runtimes: ModelInfo[];
+  current?: ModelInfo | null;
+};
+
+export type ModelListResponse = {
+  models: ManagedModelInfo[];
+  default?: string | null;
+  total_size_bytes: number;
+};
+
+export type ManagedModelInfo = {
+  name: string;
+  filename: string;
+  size_bytes: number;
+  runtime_kind: string;
+  quantization: string;
+  source_url: string;
+  sha256?: string | null;
+  licence?: string | null;
+  description: string;
+  is_default: boolean;
+};
+
+export type ModelDownloadRequest = {
+  key: string;
+};
+
+export type ModelDownloadProgress = {
+  key: string;
+  downloaded: number;
+  total: number;
+  status: "downloading" | "completed" | "failed";
+};
+
+export type ModelDownloadResponse = {
+  success: boolean;
+  model?: ManagedModelInfo | null;
+  error?: string | null;
+};
+
+export type DoctorResponse = {
+  daemon: Record<string, unknown>;
+  profile: Record<string, unknown>;
+  model: Record<string, unknown>;
+  runtime: Record<string, unknown>;
+  audit: Record<string, unknown>;
+};
+
+export type WSMessage = {
+  type: string;
+  id?: string | null;
+  payload: Record<string, unknown>;
+};
+
+export type Envelope = {
+  type: string;
+  v: number;
+  id?: string | null;
+  [key: string]: unknown;
+};
+
+export function envelope(type: string, id: string | null = null, payload: Record<string, unknown> = {}): Envelope {
+  const env: Envelope = { type, v: PROTOCOL_VERSION };
+  if (id) env.id = id;
+  Object.assign(env, payload);
+  return env;
+}

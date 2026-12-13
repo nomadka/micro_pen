@@ -22,6 +22,15 @@ from .audit import AuditLog
 from .bootstrap import ensure_profile
 from .chat import chat_reply
 from .fill.mapper import Mapper
+from .model import (
+    ModelManager,
+    RuntimeKind,
+    detect_runtimes,
+    get_runtime_info,
+    create_client,
+    ModelError,
+)
+from .model.manager import KNOWN_MODELS
 from .paths import audit_db_path, data_dir, profile_path
 from .profile.parser import ProfileError, load_profile
 from .protocol import (
@@ -29,6 +38,22 @@ from .protocol import (
     PageSnapshot,
     VerifyResult,
     envelope,
+    ModelInfo,
+    ModelProposeRequest,
+    ModelProposeResponse,
+    ChatMessage,
+    ChatResponse,
+    DocumentFolder,
+    DocumentGrantRequest,
+    DocumentListRequest,
+    DocumentListResponse,
+    FileUploadProposal,
+    RuntimeListResponse,
+    ModelListResponse,
+    ModelDownloadRequest,
+    ModelDownloadProgress,
+    ModelDownloadResponse,
+    DoctorResponse,
 )
 from .runtime import load_or_create_token
 
@@ -62,6 +87,7 @@ async def lifespan(app: FastAPI):
     app.state.audit = AuditLog(audit_db_path())
     app.state.profile = None
     app.state.profile_mtime = 0.0
+    app.state.model_manager = ModelManager()
     logger.info("data directory: %s", data_dir())
     yield
 
@@ -83,6 +109,7 @@ def create_app() -> FastAPI:
     async def health() -> dict[str, object]:
         path = profile_path()
         profile = _peek_profile(app, path)
+        runtimes = detect_runtimes()
         return {
             "ok": True,
             "version": __version__,
@@ -93,7 +120,11 @@ def create_app() -> FastAPI:
                 "facts": len(profile.facts) if profile else 0,
                 "warnings": len(profile.warnings) if profile else 0,
             },
-            "model": {"provider": "none", "status": "not_configured"},
+            "model": {
+                "provider": "local",
+                "runtimes": [r.display_name() for r in runtimes],
+                "status": "ready" if runtimes else "no_runtime",
+            },
         }
 
     @app.websocket("/ws")
@@ -254,6 +285,290 @@ async def _handle_message(app: FastAPI, websocket: WebSocket, message: object) -
                 profile = None
             reply = chat_reply(str(payload.get("text", "")), profile, data_dir())
             await websocket.send_json(envelope("chat.reply", request_id, reply=reply))
+            return
+
+        # --- Stage 2: Model runtime handlers ---
+
+        if message_type == "runtime.list":
+            runtimes = detect_runtimes(
+                include_cloud=payload.get("include_cloud", False),
+                cloud_url=payload.get("cloud_url"),
+            )
+            current_kind = payload.get("current_kind")
+            current = None
+            if current_kind:
+                current = next((r for r in runtimes if r.kind.value == current_kind), None)
+            response = RuntimeListResponse(
+                runtimes=[r.__dict__ for r in runtimes],
+                current=current.__dict__ if current else None,
+            )
+            await websocket.send_json(envelope("runtime.list", request_id, **response.model_dump()))
+            return
+
+        if message_type == "model.list":
+            manager = app.state.model_manager
+            models = manager.list_models()
+            default = manager.get_default_model()
+            response = ModelListResponse(
+                models=[m.__dict__ for m in models],
+                default=default.name if default else None,
+                total_size_bytes=manager.total_size_bytes(),
+            )
+            await websocket.send_json(envelope("model.list", request_id, **response.model_dump()))
+            return
+
+        if message_type == "model.download":
+            manager = app.state.model_manager
+            key = payload.get("key", "")
+            if not key:
+                await websocket.send_json(envelope("error", request_id, error="Missing model key"))
+                return
+
+            # Send progress updates
+            def progress_cb(downloaded: int, total: int):
+                try:
+                    progress = ModelDownloadProgress(
+                        key=key,
+                        downloaded=downloaded,
+                        total=total,
+                        status="downloading" if downloaded < total else "completed",
+                    )
+                    websocket.send_json(envelope("model.download.progress", request_id, **progress.model_dump()))
+                except Exception:
+                    pass  # Ignore send errors during progress
+
+            try:
+                model_info = await asyncio.get_event_loop().run_in_executor(
+                    None, manager.download_model, key, progress_cb
+                )
+                response = ModelDownloadResponse(success=True, model=model_info.__dict__)
+            except Exception as e:
+                response = ModelDownloadResponse(success=False, error=str(e))
+            await websocket.send_json(envelope("model.download", request_id, **response.model_dump()))
+            return
+
+        if message_type == "model.select":
+            manager = app.state.model_manager
+            name = payload.get("name", "")
+            if not name:
+                await websocket.send_json(envelope("error", request_id, error="Missing model name"))
+                return
+            ok = manager.set_default(name)
+            if ok:
+                default = manager.get_default_model()
+                await websocket.send_json(envelope("model.select", request_id, ok=True, model=default.__dict__ if default else None))
+            else:
+                await websocket.send_json(envelope("error", request_id, error=f"Model not found: {name}"))
+            return
+
+        if message_type == "model.remove":
+            manager = app.state.model_manager
+            name = payload.get("name", "")
+            if not name:
+                await websocket.send_json(envelope("error", request_id, error="Missing model name"))
+                return
+            ok = manager.remove_model(name)
+            await websocket.send_json(envelope("model.remove", request_id, ok=ok))
+            return
+
+        if message_type == "model.propose":
+            try:
+                request = ModelProposeRequest.model_validate(payload)
+                profile = _reload_profile(app)
+                runtimes = detect_runtimes()
+                if not runtimes:
+                    await websocket.send_json(
+                        envelope("error", request_id, error="No local runtime available. Install Ollama, LM Studio, or llama.cpp server.")
+                    )
+                    return
+
+                # Select runtime: prefer first local, or specified model
+                model_name = request.model_name
+                runtime = runtimes[0]
+                if model_name:
+                    # Check if model exists in any runtime
+                    for r in runtimes:
+                        if model_name in r.models:
+                            runtime = r
+                            break
+
+                client = create_client(runtime.kind, model_name or runtime.models[0], runtime.base_url, request.force_cpu)
+                response_data = client.propose(
+                    [u.model_dump() for u in request.unresolved],
+                    profile,
+                )
+                response = ModelProposeResponse(
+                    proposals=[p.__dict__ for p in response_data.proposals],
+                    model_name=response_data.model_name,
+                    runtime_device=response_data.runtime_device,
+                    raw_response=response_data.raw_response,
+                )
+                await websocket.send_json(envelope("model.propose", request_id, **response.model_dump()))
+            except ModelError as e:
+                await websocket.send_json(envelope("error", request_id, error=f"Model error: {e}"))
+            except Exception as e:
+                logger.exception("model.propose failed")
+                await websocket.send_json(envelope("error", request_id, error=str(e)))
+            return
+
+        if message_type == "chat.message":
+            try:
+                profile = _reload_profile(app)
+            except ProfileError:
+                profile = None
+            try:
+                request = ChatMessage.model_validate(payload)
+                runtimes = detect_runtimes()
+                if not runtimes:
+                    reply = chat_reply(request.text, profile, data_dir())
+                else:
+                    runtime = runtimes[0]
+                    client = create_client(runtime.kind, runtime.models[0], runtime.base_url)
+                    reply = client.chat(request.text, profile)
+                await websocket.send_json(envelope("chat.reply", request_id, reply=reply))
+            except ModelError as e:
+                await websocket.send_json(envelope("error", request_id, error=f"Model error: {e}"))
+            except Exception as e:
+                logger.exception("chat.message failed")
+                await websocket.send_json(envelope("error", request_id, error=str(e)))
+            return
+
+        # --- Stage 2: Document handlers ---
+
+        if message_type == "document.folders":
+            # Return configured document folders from profile
+            try:
+                profile = _reload_profile(app)
+                folders = []
+                for doc in profile.documents:
+                    folders.append({
+                        "path": doc.path,
+                        "label": doc.label,
+                        "granted": doc.granted,
+                    })
+                await websocket.send_json(envelope("document.folders", request_id, folders=folders))
+            except ProfileError:
+                await websocket.send_json(envelope("document.folders", request_id, folders=[]))
+            return
+
+        if message_type == "document.grant":
+            # Per-use grant for a folder (handled by profile update in real impl)
+            # For now just acknowledge
+            await websocket.send_json(envelope("document.grant", request_id, ok=True))
+            return
+
+        if message_type == "document.list":
+            import os
+            from pathlib import Path
+            req_path = payload.get("path", "")
+            if not req_path:
+                await websocket.send_json(envelope("error", request_id, error="Missing path"))
+                return
+            path = Path(os.path.expanduser(req_path))
+            if not path.exists() or not path.is_dir():
+                await websocket.send_json(envelope("error", request_id, error="Path not found or not a directory"))
+                return
+            # Security: check against allowed folders
+            try:
+                profile = _reload_profile(app)
+                allowed = False
+                for doc in profile.documents:
+                    if doc.granted and Path(doc.path).expanduser() in path.parents:
+                        allowed = True
+                        break
+                if not allowed:
+                    await websocket.send_json(envelope("error", request_id, error="Path not in granted folders"))
+                    return
+            except ProfileError:
+                await websocket.send_json(envelope("error", request_id, error="No profile"))
+                return
+
+            recursive = payload.get("recursive", True)
+            extensions = set(payload.get("extensions") or [])
+            files = []
+            try:
+                for entry in path.rglob("*") if recursive else path.iterdir():
+                    if not entry.is_file():
+                        continue
+                    if extensions and entry.suffix.lower() not in extensions:
+                        continue
+                    stat = entry.stat()
+                    files.append({
+                        "path": str(entry),
+                        "name": entry.name,
+                        "size_bytes": stat.st_size,
+                        "mime_type": None,
+                        "modified_at": str(stat.st_mtime),
+                    })
+            except Exception as e:
+                await websocket.send_json(envelope("error", request_id, error=str(e)))
+                return
+            await websocket.send_json(envelope("document.list", request_id, files=files))
+            return
+
+        if message_type == "file.upload.propose":
+            # Propose a file for upload field
+            try:
+                profile = _reload_profile(app)
+                field_label = payload.get("label", "").lower()
+                # Search allowed folders for matching files
+                candidates = []
+                for doc in profile.documents:
+                    if not doc.granted:
+                        continue
+                    doc_path = Path(doc.path).expanduser()
+                    if not doc_path.exists():
+                        continue
+                    for entry in doc_path.rglob("*"):
+                        if not entry.is_file():
+                            continue
+                        # Simple matching: filename contains field label keywords
+                        name_lower = entry.name.lower()
+                        if any(kw in name_lower for kw in field_label.split()):
+                            stat = entry.stat()
+                            candidates.append({
+                                "path": str(entry),
+                                "name": entry.name,
+                                "size_bytes": stat.st_size,
+                                "mime_type": None,
+                                "modified_at": str(stat.st_mtime),
+                            })
+                proposed = candidates[0] if candidates else None
+                response = {
+                    "proposed_file": proposed,
+                    "alternatives": candidates[1:5],
+                    "requires_confirmation": True,
+                }
+                await websocket.send_json(envelope("file.upload.propose", request_id, **response))
+            except ProfileError:
+                await websocket.send_json(envelope("file.upload.propose", request_id, proposed_file=None, alternatives=[], requires_confirmation=True))
+            return
+
+        # --- Stage 2: Doctor/CLI ---
+
+        if message_type == "doctor":
+            runtimes = detect_runtimes(include_cloud=True)
+            manager = app.state.model_manager
+            models = manager.list_models()
+            default = manager.get_default_model()
+            try:
+                profile = _reload_profile(app)
+                profile_info = {"facts": len(profile.facts), "warnings": len(profile.warnings), "path": str(profile.path)}
+            except ProfileError:
+                profile_info = {"facts": 0, "warnings": 0, "path": str(profile_path())}
+
+            response = DoctorResponse(
+                daemon={"version": __version__, "data_dir": str(data_dir())},
+                profile=profile_info,
+                model={
+                    "default": default.__dict__ if default else None,
+                    "total_models": len(models),
+                    "total_size_mb": round(manager.total_size_bytes() / 1024 / 1024, 1),
+                },
+                runtime={"runtimes": [r.__dict__ for r in runtimes]},
+                audit={"path": str(audit_db_path())},
+            )
+            await websocket.send_json(envelope("doctor", request_id, **response.model_dump()))
             return
 
         await websocket.send_json(
