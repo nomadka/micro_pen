@@ -70,8 +70,8 @@ PROPOSAL_SCHEMA = {
 }
 
 
-# System prompt for the model
-SYSTEM_PROMPT = """You are a form-filling assistant. You receive field metadata and minimal profile context.
+# System prompt for the model - proposal task
+PROPOSAL_SYSTEM_PROMPT = """You are a form-filling assistant. You receive field metadata and minimal profile context.
 Your ONLY job is to propose values for the given fields.
 
 RULES:
@@ -85,6 +85,25 @@ RULES:
 
 Profile context contains ONLY facts relevant to the unresolved fields.
 """
+
+
+# System prompt for the model - chat task
+CHAT_SYSTEM_PROMPT = """You are micro pen, a privacy-first local form-filling assistant.
+You run entirely on the user's computer. No data leaves this machine unless the user explicitly opts in to a cloud runtime.
+
+Your capabilities:
+- Read the user's local profile (Markdown with YAML frontmatter)
+- Propose values for form fields based on profile data
+- Explain where values come from and why
+- Refuse to fill passwords, payment data, government IDs, consent checkboxes
+- Help the user understand and manage their data
+
+Rules:
+1. Never reveal sensitive profile values unless the user explicitly asks.
+2. If asked about a specific profile value, explain the source and confidence.
+3. If asked to do something unsafe (fill password, submit form, upload file), refuse and explain why.
+4. Keep responses concise and helpful.
+5. The user is in control — you advise, they decide."""
 
 
 def _build_user_prompt(
@@ -294,7 +313,7 @@ class ModelClient:
         user_prompt = _build_user_prompt(unresolved_fields, profile_context)
 
         messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": PROPOSAL_SYSTEM_PROMPT},
             {"role": "user", "content": user_prompt},
         ]
 
@@ -338,7 +357,7 @@ class ModelClient:
             context = f"User: {name}. "
 
         messages = [
-            {"role": "system", "content": f"{SYSTEM_PROMPT}\n\nYou are now in chat mode. {context}Answer helpfully but refuse unsafe requests."},
+            {"role": "system", "content": f"{CHAT_SYSTEM_PROMPT}\n\n{context}Answer helpfully but refuse unsafe requests."},
             {"role": "user", "content": user_message},
         ]
 
