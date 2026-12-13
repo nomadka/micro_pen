@@ -60,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     model = subparsers.add_parser("model", help="Manage local models and runtimes.")
     model_sub = model.add_subparsers(dest="model_command", required=True)
     model_sub.add_parser("list", help="List downloaded models.")
+    model_sub.add_parser("known", help="List known downloadable models with details.")
     model_sub.add_parser("runtimes", help="Detect available runtimes.")
     download = model_sub.add_parser("download", help="Download a known model.")
     download.add_argument("key", help="Model key (e.g., qwen3-4b-q4_k_m).")
@@ -235,6 +236,25 @@ def _profile_validate() -> int:
     return 0
 
 
+def _model_known() -> int:
+    from .model.manager import KNOWN_MODELS
+    print("Known downloadable models:\n")
+    for key, spec in KNOWN_MODELS.items():
+        size_mb = spec.get("size_approx_mb", 0)
+        print(f"  Key:         {key}")
+        print(f"  Name:        {spec['name']}")
+        print(f"  File:        {spec['filename']}")
+        print(f"  Size:        ~{size_mb} MB")
+        print(f"  Quantization: {spec['quantization']}")
+        print(f"  Runtime:     {spec['runtime_kind'].value}")
+        print(f"  License:     {spec.get('licence', 'Unknown')}")
+        print(f"  Description: {spec.get('description', '')}")
+        print(f"  Source:      {spec['url']}")
+        print()
+    print("Usage: micro-pen model download <key>")
+    return 0
+
+
 def _model_cmd(args) -> int:
     manager = ModelManager()
     if args.model_command == "list":
@@ -246,6 +266,9 @@ def _model_cmd(args) -> int:
             default = " (default)" if m.is_default else ""
             print(f"  {m.name} [{m.filename}] {m.size_bytes // 1024 // 1024} MB {m.quantization}{default}")
         return 0
+
+    if args.model_command == "known":
+        return _model_known()
 
     if args.model_command == "runtimes":
         runtimes = detect_runtimes(include_cloud=True)
