@@ -23,6 +23,6 @@ Read it in this order when resuming:
 
 ## Current snapshot
 
-- Stage 1 (foundation) is complete.
+- Stage 1 (foundation) is complete and pushed to
+  https://github.com/nomadka/micro_pen on `main`.
 - Stage 2 (local model, benchmark, document access) is next.
-- The initial commit exists on `main`; no remote URL has been supplied yet.

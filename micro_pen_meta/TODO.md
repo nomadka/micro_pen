@@ -5,8 +5,7 @@ stage file.
 
 ## P0 — before handing over
 
-- [ ] Ask the user for the remote git repository URL.
-- [ ] Push the initial commit.
+- [x] Connect the GitHub remote and push the initial stage-1 commit.
 - [x] MIT `LICENSE` added with the GitHub repository; `pyproject.toml`
   declares MIT.
 - [ ] User review of the stage-1 UI and rules.
@@ -66,6 +65,7 @@ stage file.
 
 ## Done recently
 
+- [x] GitHub remote connected as `nomadka`; stage 1 pushed on `main`.
 - [x] Stage-1 daemon modules, profile schema/parser/registry, mapper,
   formatters, audit, chat, server, CLI.
 - [x] 39-test pytest suite.

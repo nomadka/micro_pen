@@ -3,9 +3,10 @@
 **As of:** 2026-12-13
 **Stage:** 1 — foundation — **complete**
 **Next stage:** 2 — local model, benchmark and document access
-**Git:** repository initialized on `main` with one initial commit. The commit
-author is the placeholder `micro pen <micro-pen@localhost>` because no git
-identity was configured. No remote URL has been supplied yet.
+**Git:** `main` is pushed to
+[github.com/nomadka/micro_pen](https://github.com/nomadka/micro_pen) at commit
+`20e07fd`, on top of the repository's initial README/LICENSE commit. The author
+is `nomadka <99560125+nomadka@users.noreply.github.com>`.
 
 ## What works
 
@@ -44,6 +45,7 @@ identity was configured. No remote URL has been supplied yet.
 | Firefox lint | `web-ext lint` | 0 errors, 1 Android minimum-version warning |
 | Chrome extension E2E | `python scripts/smoke.py --chrome` | loaded service worker, connected, 21 facts, chat reply OK |
 | Reader/apply E2E | `python scripts/reader_smoke.py` | 10 fields collected, 8 applied/verified on a real local form |
+| Remote push | `git push origin main` | `20e07fd` on github.com/nomadka/micro_pen |
 
 The E2E checks ran on Linux with Chromium 159.0.8154.58 and Firefox 161.0.1.
 The Python environment is 3.14.4 at `/home/nomad/codebase/projects/micro_pen/micro_pen`.

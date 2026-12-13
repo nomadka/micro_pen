@@ -4,6 +4,8 @@ A private, local-first assistant that fills online forms with your own profile.
 Everything runs on your computer. There is no account, no cloud service and no
 telemetry.
 
+Source: https://github.com/nomadka/micro_pen
+
 **Stage 1 is usable.** You can write a profile, load the extension, review a
 fill plan, apply it to a page, and keep a local screenshot and audit record.
 The local language model arrives in stage 2; until then, mapping is
