@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from . import __version__
 from .audit import AuditLog
 from .bootstrap import ensure_profile
-from .chat import chat_reply
+from .model.chat import chat_reply  # Model-backed chat with deterministic fallback
 from .fill.mapper import Mapper
 from .model import (
     ModelManager,

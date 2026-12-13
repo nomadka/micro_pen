@@ -425,25 +425,28 @@ def _model_cmd(args) -> int:
         return 1
 
     if args.model_command == "chat":
-        runtimes = detect_runtimes()
-        if not runtimes:
-            print("No local runtime available. Install Ollama, LM Studio, or llama.cpp server.")
-            return 1
-        runtime = runtimes[0]
-        model_name = runtime.models[0] if runtime.models else "default"
-        print(f"Chatting with {runtime.name} ({model_name}) on {runtime.device or 'unknown'}. Ctrl+C to exit.")
-        client = create_client(runtime.kind, model_name, runtime.base_url)
+        from .model.chat import ModelChat
+        from .profile.parser import load_profile
+
+        profile = None
+        try:
+            profile = load_profile(profile_path())
+        except Exception:
+            pass
+
+        chat = ModelChat(profile, data_dir())
+        print(f"Chatting with {chat.status()}. Ctrl+C to exit.")
         while True:
             try:
                 user = input("> ")
                 if not user.strip():
                     continue
-                reply = client.chat(user)
+                reply = chat.reply(user)
                 print(reply)
             except (KeyboardInterrupt, EOFError):
                 print()
                 break
-            except ModelError as e:
+            except Exception as e:
                 print(f"Error: {e}")
         return 0
 
