@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urljoin
 
-from micropen.model.runtime import RuntimeInfo, RuntimeKind
+from micropen.model.runtime import RuntimeInfo, RuntimeKind, get_runtime_info
 
 
 @dataclass(frozen=True)

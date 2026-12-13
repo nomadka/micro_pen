@@ -37,51 +37,52 @@ class ModelInfo:
 
 
 # Known model configurations for easy downloading
+# Note: File names must match Hugging Face repo exactly (case-sensitive)
 KNOWN_MODELS: dict[str, dict[str, Any]] = {
     "qwen3-4b-q4_k_m": {
         "name": "Qwen3-4B (Q4_K_M)",
-        "filename": "qwen3-4b-q4_k_m.gguf",
-        "url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/qwen3-4b-q4_k_m.gguf",
+        "filename": "Qwen3-4B-Q4_K_M.gguf",
+        "url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
         "size_approx_mb": 2500,
         "quantization": "Q4_K_M",
         "runtime_kind": RuntimeKind.OLLAMA,  # Works with Ollama, llama.cpp
         "licence": "Apache-2.0",
         "description": "Strong multilingual instruction model, 4B params, 4-bit quantized.",
     },
-    "gemma-3-4b-q4_k_m": {
-        "name": "Gemma 3 4B (Q4_K_M)",
-        "filename": "gemma-3-4b-q4_k_m.gguf",
-        "url": "https://huggingface.co/google/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-q4_k_m.gguf",
-        "size_approx_mb": 2500,
+    "gemma-2-2b-q4_k_m": {
+        "name": "Gemma 2 2B (Q4_K_M) - CPU fallback",
+        "filename": "gemma-2-2b-it-q4_k_m.gguf",
+        "url": "https://huggingface.co/google/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-q4_k_m.gguf",
+        "size_approx_mb": 1500,
         "quantization": "Q4_K_M",
         "runtime_kind": RuntimeKind.OLLAMA,
         "licence": "Gemma licence (research-friendly)",
         "description": "Compact general-purpose model from Google.",
     },
-    "granite-4-micro-q4_k_m": {
-        "name": "Granite 4.0 Micro (Q4_K_M)",
-        "filename": "granite-4-micro-q4_k_m.gguf",
-        "url": "https://huggingface.co/ibm-granite/granite-4.0-micro-GGUF/resolve/main/granite-4.0-micro-q4_k_m.gguf",
-        "size_approx_mb": 1500,
+    "granite-3.1-2b-q4_k_m": {
+        "name": "Granite 3.1 2B (Q4_K_M) - CPU fallback",
+        "filename": "granite-3.1-2b-instruct-q4_k_m.gguf",
+        "url": "https://huggingface.co/ibm-granite/granite-3.1-2b-instruct-GGUF/resolve/main/granite-3.1-2b-instruct-q4_k_m.gguf",
+        "size_approx_mb": 1300,
         "quantization": "Q4_K_M",
         "runtime_kind": RuntimeKind.OLLAMA,
         "licence": "Apache-2.0",
         "description": "Small enterprise-oriented model from IBM.",
     },
     # CPU fallbacks (smaller)
-    "qwen3-1.7b-q4_k_m": {
-        "name": "Qwen3-1.7B (Q4_K_M) - CPU fallback",
-        "filename": "qwen3-1.7b-q4_k_m.gguf",
-        "url": "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/main/qwen3-1.7b-q4_k_m.gguf",
-        "size_approx_mb": 1200,
-        "quantization": "Q4_K_M",
+    "qwen3-1.7b-q8_0": {
+        "name": "Qwen3-1.7B (Q8_0) - CPU fallback",
+        "filename": "Qwen3-1.7B-Q8_0.gguf",
+        "url": "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q8_0.gguf",
+        "size_approx_mb": 1800,
+        "quantization": "Q8_0",
         "runtime_kind": RuntimeKind.OLLAMA,
         "licence": "Apache-2.0",
         "description": "Smaller CPU-friendly model for machines without GPU.",
     },
     "smollm2-1.7b-q4_k_m": {
         "name": "SmolLM2-1.7B (Q4_K_M) - CPU fallback",
-        "filename": "smollm2-1.7b-q4_k_m.gguf",
+        "filename": "smollm2-1.7b-instruct-q4_k_m.gguf",
         "url": "https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct-GGUF/resolve/main/smollm2-1.7b-instruct-q4_k_m.gguf",
         "size_approx_mb": 1100,
         "quantization": "Q4_K_M",

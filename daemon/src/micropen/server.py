@@ -11,6 +11,7 @@ import logging
 import os
 import secrets
 from contextlib import asynccontextmanager
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -88,8 +89,10 @@ async def lifespan(app: FastAPI):
     app.state.profile = None
     app.state.profile_mtime = 0.0
     app.state.model_manager = ModelManager()
+    app.state.executor = ThreadPoolExecutor(max_workers=2)
     logger.info("data directory: %s", data_dir())
     yield
+    app.state.executor.shutdown(wait=True)
 
 
 def create_app() -> FastAPI:
@@ -254,7 +257,12 @@ async def _handle_message(app: FastAPI, websocket: WebSocket, message: object) -
             except Exception as e:
                 logger.warning("Failed to create model client: %s", e)
 
-            plan = Mapper(profile, model_client=model_client).plan(snapshot)
+            # Run plan in executor to avoid blocking event loop during model calls
+            loop = asyncio.get_event_loop()
+            plan = await loop.run_in_executor(
+                app.state.executor,
+                lambda: Mapper(profile, model_client=model_client).plan(snapshot)
+            )
             session_id = app.state.audit.start_session(
                 url=snapshot.url,
                 title=snapshot.title,
@@ -405,9 +413,13 @@ async def _handle_message(app: FastAPI, websocket: WebSocket, message: object) -
                             break
 
                 client = create_client(runtime.kind, model_name or runtime.models[0], runtime.base_url, request.force_cpu)
-                response_data = client.propose(
-                    [u.model_dump() for u in request.unresolved],
-                    profile,
+                loop = asyncio.get_event_loop()
+                response_data = await loop.run_in_executor(
+                    app.state.executor,
+                    lambda: client.propose(
+                        [u.model_dump() for u in request.unresolved],
+                        profile,
+                    )
                 )
                 response = ModelProposeResponse(
                     proposals=[p.__dict__ for p in response_data.proposals],
@@ -432,11 +444,19 @@ async def _handle_message(app: FastAPI, websocket: WebSocket, message: object) -
                 request = ChatMessage.model_validate(payload)
                 runtimes = detect_runtimes()
                 if not runtimes:
-                    reply = chat_reply(request.text, profile, data_dir())
+                    loop = asyncio.get_event_loop()
+                    reply = await loop.run_in_executor(
+                        app.state.executor,
+                        lambda: chat_reply(request.text, profile, data_dir())
+                    )
                 else:
                     runtime = runtimes[0]
                     client = create_client(runtime.kind, runtime.models[0], runtime.base_url)
-                    reply = client.chat(request.text, profile)
+                    loop = asyncio.get_event_loop()
+                    reply = await loop.run_in_executor(
+                        app.state.executor,
+                        lambda: client.chat(request.text, profile)
+                    )
                 await websocket.send_json(envelope("chat.reply", request_id, reply=reply))
             except ModelError as e:
                 await websocket.send_json(envelope("error", request_id, error=f"Model error: {e}"))
