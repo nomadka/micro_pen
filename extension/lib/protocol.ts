@@ -52,6 +52,7 @@ export type Unresolved = {
   label: string;
   kind: string;
   reason: string;
+  required: boolean;
 };
 
 export type FillPlan = {
@@ -62,6 +63,11 @@ export type FillPlan = {
   profile_schema: string;
   generated_at: string;
   session_id: number;
+  // Completion stats for UI progress bar
+  total_fields: number;
+  required_fields: number;
+  filled_required: number;
+  filled_optional: number;
 };
 
 export type ApplyAction = {

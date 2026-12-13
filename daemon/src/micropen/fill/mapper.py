@@ -130,6 +130,7 @@ class Mapper:
                         label=self._label(field),
                         kind=field.kind,
                         reason=reason or "No matching value in your profile.",
+                        required=field.required,
                     )
                 )
 
@@ -138,6 +139,12 @@ class Mapper:
             model_proposals = self._propose_with_model(unresolved, snapshot)
             proposals.extend(model_proposals)
 
+        # Calculate completion stats
+        total_fields = len(proposals) + len(unresolved)
+        required_fields = sum(1 for u in unresolved if u.required) + sum(1 for p in proposals if p.requires_confirmation)
+        filled_required = sum(1 for p in proposals if p.requires_confirmation)
+        filled_optional = sum(1 for p in proposals if not p.requires_confirmation)
+
         return FillPlan(
             url=snapshot.url,
             title=snapshot.title,
@@ -145,6 +152,10 @@ class Mapper:
             unresolved=unresolved,
             profile_schema=self.profile.schema,
             generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            total_fields=total_fields,
+            required_fields=required_fields,
+            filled_required=filled_required,
+            filled_optional=filled_optional,
         )
 
     # -- model assistance --------------------------------------------------

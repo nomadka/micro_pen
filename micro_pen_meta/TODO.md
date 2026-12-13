@@ -30,6 +30,8 @@ stage file.
 - [ ] Full CLI interface for all daemon features (profile, fill, model, docs, chat, bench).
 - [ ] Model management in micro pen: download/select/switch models via CLI and panel,
     weights stored in micro pen data directory.
+- [ ] **Date format handling**: detect format from placeholder/pattern/locale; format ISO profile dates accordingly; user confirmation in review panel.
+- [ ] **Optional fields tracking**: distinguish required vs optional; omit optional if no data; show completion % in panel.
 - [ ] Update privacy/how-it-works/install docs and stage-2 meta files.
 
 ## P1 — quality and safety
@@ -59,6 +61,8 @@ stage file.
 - [ ] Accessibility pass: keyboard navigation, focus, screen-reader labels.
 - [ ] UI translations and more language synonyms.
 - [ ] Performance budget on low-end CPUs.
+- [ ] **Panel UI: Completion progress bar** — show required/optional field completion %, warning badge for incomplete required fields.
+- [ ] **Panel UI: Date format preview** — show formatted date with source (placeholder/pattern/locale), allow user override.
 
 ## P3 — stage 3+
 

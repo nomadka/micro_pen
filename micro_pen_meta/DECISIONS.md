@@ -274,4 +274,44 @@ handles GGUF/HF downloads, quantization selection, and model registry.
 and disk usage tracking. User can have multiple models for different purposes
 (speed vs accuracy, multilingual vs code).
 
+## D-024 — Flexible date format handling with user confirmation
+
+**Accepted 2026-12-13.**
+
+Websites use diverse date formats (MM/DD/YYYY, DD/MM/YYYY, YYYY-MM-DD, DD.MM.YYYY, etc.). The mapper handles this by:
+
+1. **Profile stores dates in ISO format** (YYYY-MM-DD) as the canonical representation.
+2. **On fill**, the mapper detects the target field's expected format:
+   - HTML5 `type="date"` → always ISO (YYYY-MM-DD) — browser handles localization
+   - Text input with `placeholder` (e.g., "MM/DD/YYYY") → parse placeholder, format accordingly
+   - `pattern` attribute → infer format from regex
+   - Locale-aware default (from profile locale) for ambiguous cases
+3. **User confirmation** when format is inferred from placeholder/pattern:
+   - Show preview: "Date of birth → 04/12/1990 (MM/DD/YYYY from placeholder)"
+   - User can approve or override in review panel
+4. **Model assistance**: If format ambiguous, model can propose with reasoning.
+
+**Consequences:** Correct date formatting per-site, no silent wrong-format fills, user stays in control.
+
+## D-025 — Optional fields and completion tracking
+
+**Accepted 2026-12-13.**
+
+Not all form fields must be filled. The mapper distinguishes:
+
+1. **Required fields** (HTML `required` attribute, or critical profile fields like name/email):
+   - If no profile value → unresolved with reason "Required but no profile data"
+   - User must provide or explicitly skip
+
+2. **Optional fields** (no `required`, or marked optional):
+   - If no profile value → omitted from proposals, tracked as "skipped optional"
+   - Not shown as errors; user sees completion percentage
+
+3. **Completion percentage** in panel UI:
+   - Formula: `filled_required / total_required * 100%` + `filled_optional / total_optional`
+   - Visual progress bar in review panel
+   - Warning badge if required fields incomplete: "⚠ 2 required fields need your input"
+
+**Consequences:** Users don't feel pressured to fill optional fields; clear signal on what's mandatory; progress UI guides completion.
+
 ## Open decisions

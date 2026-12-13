@@ -61,6 +61,7 @@ class Unresolved(BaseModel):
     label: str
     kind: str = "text"
     reason: str
+    required: bool = False  # True if field is required (HTML required attr or critical)
 
 
 class FillPlan(BaseModel):
@@ -71,6 +72,11 @@ class FillPlan(BaseModel):
     profile_schema: str = ""
     generated_at: str = ""
     session_id: int | None = None
+    # Completion stats for UI progress bar
+    total_fields: int = 0
+    required_fields: int = 0
+    filled_required: int = 0
+    filled_optional: int = 0
 
 
 class VerifyResult(BaseModel):
