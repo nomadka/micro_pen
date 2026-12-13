@@ -1,9 +1,9 @@
-"""Deterministic field mapping.
+"""Deterministic field mapping with optional model assistance.
 
 Tier 0: HTML autocomplete tokens.
 Tier 1: exact field ``name``/``id`` aliases.
 Tier 2: label synonyms from the registry.
-Tier 3 (later): embeddings, then a local model.
+Tier 3: local model for unresolved fields (stage 2).
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import re
 from datetime import datetime, timezone
 from typing import Literal
 
+from ..model import ModelClient, ModelError
 from ..profile.registry import (
     IDENTIFIER_ALIASES,
     Registry,
@@ -60,11 +61,17 @@ GENERIC_LABELS = {
 
 
 class Mapper:
-    def __init__(self, profile: Profile, registry: Registry | None = None):
+    def __init__(
+        self,
+        profile: Profile,
+        registry: Registry | None = None,
+        model_client: ModelClient | None = None,
+    ):
         self.profile = profile
         self.registry = registry or Registry.load()
         self.choice_maps = merged_choice_maps(profile)
         self.values = self._collect_values()
+        self._model_client = model_client
 
     def _collect_values(self) -> dict[str, str]:
         values: dict[str, str] = {}
@@ -126,6 +133,11 @@ class Mapper:
                     )
                 )
 
+        # Stage 2: Try model for unresolved fields
+        if self._model_client and unresolved:
+            model_proposals = self._propose_with_model(unresolved, snapshot)
+            proposals.extend(model_proposals)
+
         return FillPlan(
             url=snapshot.url,
             title=snapshot.title,
@@ -134,6 +146,201 @@ class Mapper:
             profile_schema=self.profile.schema,
             generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         )
+
+    # -- model assistance --------------------------------------------------
+
+    def _propose_with_model(
+        self, unresolved: list[Unresolved], snapshot: PageSnapshot
+    ) -> list[Proposal]:
+        """Call the model for unresolved fields and validate proposals."""
+        # Build field metadata for the model
+        unresolved_fields = []
+        for u in unresolved:
+            # Find the original field snapshot
+            field_meta = next((f for f in snapshot.fields if f.id == u.field_id), None)
+            if field_meta:
+                unresolved_fields.append(
+                    {
+                        "field_id": u.field_id,
+                        "label": u.label,
+                        "kind": u.kind,
+                        "options": [
+                            {"value": o.value, "label": o.label} for o in field_meta.options
+                        ],
+                        "autocomplete": field_meta.autocomplete,
+                        "sensitivity": self._sensitivity_for_field(field_meta),
+                    }
+                )
+
+        if not unresolved_fields:
+            return []
+
+        try:
+            response = self._model_client.propose(unresolved_fields, self.profile)
+        except ModelError as e:
+            # Log but don't fail - fall back to deterministic only
+            import logging
+            logging.getLogger(__name__).warning("Model proposal failed: %s", e)
+            return []
+
+        # Validate each model proposal
+        validated = self._validate_model_proposals(response.proposals, unresolved_fields, response)
+        return validated
+
+    def _validate_model_proposals(
+        self,
+        model_proposals: tuple,
+        unresolved_fields: list[dict],
+        response,
+    ) -> list[Proposal]:
+        """Validate model proposals against field metadata and safety rules."""
+        validated = []
+
+        # Build lookup for field metadata
+        field_by_id = {u["field_id"]: u for u in unresolved_fields}
+
+        for mp in model_proposals:
+            field_meta = field_by_id.get(mp.field_id)
+            if not field_meta:
+                continue
+
+            # Validate the proposal
+            proposal = self._validate_single_proposal(mp, field_meta)
+            if proposal:
+                # Mark as model-sourced for UI badge
+                proposal.source = f"model:{response.model_name}"
+                # Model confidence is typically lower than deterministic
+                proposal.confidence = round(min(proposal.confidence, mp.confidence), 2)
+                validated.append(proposal)
+
+        return validated
+
+    def _validate_single_proposal(
+        self, mp, field_meta: dict
+    ) -> Proposal | None:
+        """Validate a single model proposal."""
+        field_id = mp.field_id
+        value = mp.value.strip() if mp.value else ""
+        confidence = mp.confidence
+
+        # Confidence threshold - reject very low confidence
+        if confidence < 0.3:
+            return None
+
+        # Get field definition from registry
+        field_def = None
+        for key, fact in self.profile.facts.items():
+            if field_def is None:
+                field_def = self.registry.get(key)
+        # We need to find which registry key this field corresponds to
+        # For now, use the label to infer
+
+        # Refusal checks - model must NOT bypass these
+        haystack = " ".join(
+            part for part in (field_meta.get("label"),) if part
+        ).lower()
+        if field_meta.get("kind") == "file":
+            return None
+        if field_meta.get("kind") == "password":
+            return None
+        if HIGH_RISK.search(haystack):
+            return None
+        if field_meta.get("kind") == "checkbox":
+            # Only payment checkboxes refused; other checkboxes can be handled
+            if self._is_payment_checkbox(haystack):
+                return None
+            # For non-payment checkboxes, we can propose but it's unusual
+            pass
+        if field_meta.get("kind") in {"radio", "select"} and CONSENT.search(haystack):
+            return None
+
+        # Validate based on field kind
+        kind = field_meta.get("kind", "text")
+        options = field_meta.get("options", [])
+
+        if kind == "select":
+            # Value must match one of the options
+            valid_values = [o["value"] for o in options if o["value"]]
+            if value not in valid_values:
+                return None
+            action = "select_option"
+            option_label = next((o["label"] for o in options if o["value"] == value), None)
+        elif kind == "radio":
+            valid_values = [o["value"] for o in options if o["value"]]
+            if value not in valid_values:
+                return None
+            action = "choose_radio"
+            option_label = next((o["label"] for o in options if o["value"] == value), None)
+        elif kind == "date":
+            # Validate date format (YYYY-MM-DD)
+            try:
+                from datetime import date
+                date.fromisoformat(value)
+            except ValueError:
+                return None
+            action = "set_value"
+            option_label = None
+        elif kind == "email":
+            if not is_valid_email(value):
+                return None
+            action = "set_value"
+            option_label = None
+        elif kind == "checkbox":
+            # Checkbox value should be "on", "off", "true", "false", "yes", "no"
+            normalized = value.lower()
+            if normalized in {"on", "true", "yes", "1"}:
+                value = "on"
+            elif normalized in {"off", "false", "no", "0"}:
+                value = "off"
+            else:
+                return None
+            action = "set_value"
+            option_label = None
+        else:
+            # Text-like input
+            action = "set_value"
+            option_label = None
+
+        # Max-length check
+        # We don't have max_length in field_meta, but we could add it
+        # For now, skip
+
+        # Determine sensitivity and confirmation requirement
+        sensitivity = field_meta.get("sensitivity", "low")
+        requires_confirmation = sensitivity == "high"
+
+        # Build proposal
+        return Proposal(
+            field_id=field_id,
+            label=field_meta.get("label", field_id),
+            key="model:" + field_id,  # Model proposals don't have a registry key
+            value=value,
+            action=action,
+            option_label=option_label,
+            source=f"model:{field_id}",
+            confidence=confidence,
+            sensitivity=sensitivity,
+            requires_confirmation=requires_confirmation,
+            notes=mp.reasoning,
+        )
+
+    def _is_payment_checkbox(self, label: str) -> bool:
+        """Check if a checkbox is payment-related."""
+        payment_keywords = [
+            "payment", "card", "billing", "charge", "subscription",
+            "purchase", "buy", "pay", "credit", "debit", "iban"
+        ]
+        return any(kw in label for kw in payment_keywords)
+
+    def _sensitivity_for_field(self, field: FieldSnapshot) -> str:
+        """Get sensitivity level for a field (for model context)."""
+        # Try to infer from field label/kind
+        label = (field.label or "").lower()
+        if any(kw in label for kw in ["password", "ssn", "passport", "tax", "license", "card"]):
+            return "high"
+        if any(kw in label for kw in ["email", "phone", "address", "date", "birth"]):
+            return "medium"
+        return "low"
 
     # -- inference -------------------------------------------------------
 

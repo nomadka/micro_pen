@@ -242,7 +242,19 @@ async def _handle_message(app: FastAPI, websocket: WebSocket, message: object) -
             snapshot_data = payload.get("snapshot", payload)
             snapshot = PageSnapshot.model_validate(snapshot_data)
             profile = _reload_profile(app)
-            plan = Mapper(profile).plan(snapshot)
+
+            # Create model client if runtime available
+            model_client = None
+            try:
+                runtimes = detect_runtimes()
+                if runtimes:
+                    runtime = runtimes[0]
+                    model_name = runtime.models[0] if runtime.models else "default"
+                    model_client = create_client(runtime.kind, model_name, runtime.base_url)
+            except Exception as e:
+                logger.warning("Failed to create model client: %s", e)
+
+            plan = Mapper(profile, model_client=model_client).plan(snapshot)
             session_id = app.state.audit.start_session(
                 url=snapshot.url,
                 title=snapshot.title,
