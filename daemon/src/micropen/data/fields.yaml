@@ -1,0 +1,345 @@
+version: 1
+
+# Canonical fields micro pen knows how to fill.
+# Keep `key` stable: profiles, audit logs and learned site maps refer to it.
+fields:
+  - key: identity.name.full
+    label: Full name
+    type: text
+    sensitivity: low
+    synonyms:
+      - full name
+      - your full name
+      - complete name
+      - full legal name
+      - legal name
+      - name as on id
+      - name
+      - nome completo
+      - nombre completo
+      - nom complet
+      - vollstandiger name
+
+  - key: identity.name.given
+    label: First name
+    type: text
+    sensitivity: low
+    synonyms:
+      - first name
+      - given name
+      - forename
+      - firstname
+      - first
+      - given
+      - vorname
+      - prenom
+      - nombre de pila
+      - primeiro nome
+      - voornaam
+
+  - key: identity.name.middle
+    label: Middle name
+    type: text
+    sensitivity: low
+    synonyms:
+      - middle name
+      - middle initial
+      - middle
+      - additional name
+      - zweiter vorname
+      - deuxieme prenom
+
+  - key: identity.name.family
+    label: Last name
+    type: text
+    sensitivity: low
+    synonyms:
+      - last name
+      - surname
+      - family name
+      - lastname
+      - family
+      - nachname
+      - nom de famille
+      - apellido
+      - sobrenome
+      - cognome
+      - achternaam
+
+  - key: identity.name.suffix
+    label: Name suffix
+    type: text
+    sensitivity: low
+    synonyms:
+      - suffix
+      - name suffix
+      - generational suffix
+
+  - key: identity.name.preferred
+    label: Preferred name
+    type: text
+    sensitivity: low
+    synonyms:
+      - preferred name
+      - nickname
+      - known as
+      - display name
+
+  - key: identity.honorific
+    label: Title
+    type: choice
+    sensitivity: medium
+    synonyms:
+      - honorific
+      - salutation
+      - title
+      - name prefix
+      - anrede
+      - civilite
+
+  - key: identity.gender
+    label: Gender
+    type: choice
+    sensitivity: medium
+    choice_map: gender
+    synonyms:
+      - gender
+      - sex
+      - geschlecht
+      - genre
+      - genero
+      - sesso
+      - geslacht
+
+  - key: identity.sex_at_birth
+    label: Sex at birth
+    type: choice
+    sensitivity: high
+    choice_map: gender
+    synonyms:
+      - sex at birth
+      - biological sex
+      - assigned sex
+
+  - key: identity.date_of_birth
+    label: Date of birth
+    type: date
+    sensitivity: high
+    synonyms:
+      - date of birth
+      - birth date
+      - birthday
+      - dob
+      - bday
+      - geburtsdatum
+      - date de naissance
+      - fecha de nacimiento
+      - data de nascimento
+      - data di nascita
+      - geboortedatum
+
+  - key: identity.nationality
+    label: Nationality
+    type: text
+    sensitivity: medium
+    synonyms:
+      - nationality
+      - citizenship
+      - staatsangehorigkeit
+      - nationalite
+      - nacionalidad
+      - nazionalita
+
+  - key: contact.email
+    label: Email
+    type: email
+    sensitivity: low
+    synonyms:
+      - email
+      - e mail
+      - email address
+      - mail address
+      - courriel
+      - correo electronico
+      - email adresse
+
+  - key: contact.phone
+    label: Phone
+    type: tel
+    sensitivity: medium
+    synonyms:
+      - phone
+      - phone number
+      - telephone
+      - tel
+      - mobile
+      - mobile number
+      - cell
+      - cellphone
+      - cell phone
+      - contact number
+      - telefono
+      - telephone number
+      - telefon
+      - telemovel
+      - celular
+
+  - key: contact.website
+    label: Website
+    type: url
+    sensitivity: low
+    synonyms:
+      - website
+      - web site
+      - homepage
+      - personal website
+      - portfolio
+      - portfolio url
+      - personal site
+
+  - key: address.line1
+    label: Address line 1
+    type: text
+    sensitivity: medium
+    synonyms:
+      - address
+      - address line 1
+      - address 1
+      - street
+      - street address
+      - line 1
+      - adresse
+      - strasse
+      - calle
+      - direccion
+      - endereco
+      - indirizzo
+      - straat
+
+  - key: address.line2
+    label: Address line 2
+    type: text
+    sensitivity: medium
+    synonyms:
+      - address line 2
+      - address 2
+      - line 2
+      - apartment
+      - apartment number
+      - apt
+      - suite
+      - unit
+      - flat
+      - building
+
+  - key: address.city
+    label: City
+    type: text
+    sensitivity: medium
+    synonyms:
+      - city
+      - town
+      - suburb
+      - locality
+      - stadt
+      - ort
+      - ville
+      - ciudad
+      - cidade
+      - citta
+      - stad
+
+  - key: address.state
+    label: State or province
+    type: text
+    sensitivity: medium
+    synonyms:
+      - state
+      - province
+      - region
+      - county
+      - state province
+      - bundesland
+      - provincia
+      - estado
+      - provincie
+
+  - key: address.postcode
+    label: Postal code
+    type: text
+    sensitivity: medium
+    synonyms:
+      - postal code
+      - postcode
+      - post code
+      - zip
+      - zip code
+      - pincode
+      - pin code
+      - plz
+      - code postal
+      - codigo postal
+      - cap
+      - cep
+
+  - key: address.country
+    label: Country
+    type: country
+    sensitivity: medium
+    synonyms:
+      - country
+      - country of residence
+      - country region
+      - nation
+      - land
+      - pays
+      - pais
+      - paese
+
+  - key: work.current_employer
+    label: Employer
+    type: text
+    sensitivity: low
+    synonyms:
+      - employer
+      - company
+      - company name
+      - organization
+      - organisation
+      - current employer
+      - current company
+      - arbeitgeber
+      - employeur
+      - empleador
+      - empregador
+
+  - key: work.current_title
+    label: Job title
+    type: text
+    sensitivity: low
+    synonyms:
+      - job title
+      - current title
+      - position
+      - role
+      - occupation
+      - beruf
+      - poste
+      - puesto
+      - cargo
+
+  - key: profile.about
+    label: About me
+    type: textarea
+    sensitivity: low
+    synonyms:
+      - about me
+      - about you
+      - about yourself
+      - bio
+      - biography
+      - short bio
+      - personal statement
+      - personal summary
+      - profile summary
+      - introduce yourself

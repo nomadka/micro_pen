@@ -1,0 +1,37 @@
+# Default translations from a canonical profile value to the labels real forms
+# use. A profile can override any of these under `choice_maps:`.
+gender:
+  female:
+    - Female
+    - Woman
+    - F
+    - Ms
+  male:
+    - Male
+    - Man
+    - M
+    - Mr
+  nonbinary:
+    - Non-binary
+    - Nonbinary
+    - Non binary
+    - Other
+    - X
+  undisclosed:
+    - Prefer not to say
+    - Prefer not to answer
+    - Prefer not to disclose
+    - Not specified
+    - Decline to state
+
+yes_no:
+  "true":
+    - Yes
+    - Y
+    - True
+    - "1"
+  "false":
+    - No
+    - N
+    - False
+    - "0"

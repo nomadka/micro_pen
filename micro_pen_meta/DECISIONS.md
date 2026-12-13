@@ -1,0 +1,207 @@
+# Decisions
+
+Durable choices and why they were made. Add an entry when a decision would be
+expensive to reverse. Status is `accepted` unless marked otherwise.
+
+## D-001 — Local daemon plus browser extension
+
+**Accepted 2026-12-13.**
+
+A browser extension cannot safely read arbitrary local files, and a local daemon
+cannot draw a side panel. Split the work:
+
+- daemon owns the profile, matching, audit and (later) the model;
+- extension owns page access and the review UI;
+- one JSON protocol over a loopback WebSocket.
+
+**Consequences:** two install steps, one extra process, a pairing token, and a
+protocol to version. In exchange, the browser code stays small and the security
+rules live in one auditable place.
+
+## D-002 — Chrome side panel and Firefox sidebar
+
+**Accepted 2026-12-13.**
+
+Use Chrome `side_panel` and Firefox `sidebar_action`. Both keep the form visible
+beside the review card, which is the core workflow.
+
+**Consequences:** Safari is deferred; Firefox requires 140+ for the manifest
+data-collection declaration. Firefox builds are temporary add-ons until signed.
+
+## D-003 — WXT + TypeScript, no UI framework
+
+**Accepted 2026-12-13.**
+
+WXT produces both targets from one source tree. The panel uses plain DOM APIs
+and CSS. There is no React/Preact runtime and no remote asset.
+
+**Consequences:** small builds and no framework churn. UI code is explicit;
+shared components must be hand-rolled later if needed.
+
+## D-004 — Markdown profile is canonical
+
+**Accepted 2026-12-13.**
+
+Facts live in YAML frontmatter in `profile.md`; free text lives in Markdown
+sections. SQLite is an audit/cache store, never the source of truth.
+
+**Consequences:** users can edit and back up their data with ordinary tools; no
+export step. Schema changes need parser migration care. Secrets must not be put
+in the profile.
+
+## D-005 — Separate name parts
+
+**Accepted 2026-12-13.**
+
+Store `given`, `middle`, `family`, `suffix` and `preferred` separately, with an
+optional explicit `full` and an `order` setting.
+
+**Consequences:** forms asking for parts and forms asking for a full name both
+work. Composition must respect cultural order; an explicit full name always
+wins.
+
+## D-006 — Deterministic mapping before any model
+
+**Accepted 2026-12-13.**
+
+Stage 1 uses autocomplete tokens, identifier aliases and label synonyms. The
+mapper refuses rather than guesses. The model is stage 2 and only helps with
+what remains unresolved.
+
+**Consequences:** predictable, testable behaviour first. Some fields stay
+unresolved until the model or better rules arrive. The deterministic mapper
+stays as validator even after the model exists.
+
+## D-007 — The model proposes; code applies
+
+**Accepted 2026-12-13.**
+
+The local model will have no tools, no page access and no ability to execute
+actions. It returns structured proposals that Python validates. The human
+review panel remains the final gate.
+
+**Consequences:** more validation code and a narrower model role. Much easier
+to audit and much harder to turn a prompt injection into a form submission.
+
+## D-008 — Default deny and per-use confirmation
+
+**Accepted 2026-12-13.**
+
+- No page access without a user click (`activeTab`).
+- High-sensitivity facts start unticked every time.
+- Passwords, payment data, identity numbers, consent and checkboxes are never
+  filled.
+- No form submission code path.
+- File uploads are unsupported in stage 1.
+
+**Consequences:** slightly more manual work for the user, by design. A future
+submission feature would require an explicit opt-in, a screenshot and a second
+confirmation.
+
+## D-009 — Loopback-only daemon with token and Origin checks
+
+**Accepted 2026-12-13.**
+
+Bind `127.0.0.1`, require a random token as the first WebSocket message, allow
+only extension origins, and reject non-loopback Host headers. Use plain `ws://`
+because traffic never leaves the machine.
+
+**Consequences:** no TLS/certificate handling. A local process with access to
+the user account can still read the token and profile; micro pen does not
+defend against a compromised OS.
+
+## D-010 — Audit redaction for high-sensitivity values
+
+**Accepted 2026-12-13.**
+
+Store high-sensitivity values as `null` with a redaction flag; still show them
+in the review panel. Low/medium values may be stored to explain what was filled.
+
+**Consequences:** the audit is useful without becoming a second copy of the most
+sensitive facts. Screenshots can still contain those facts and must be handled
+as sensitive.
+
+## D-011 — Port range and runtime file
+
+**Accepted 2026-12-13.**
+
+Prefer 8765, try up to 8784, and write the chosen port, pid and token to
+`runtime.json` with mode `0600` on POSIX. The panel defaults to 8765 and lets
+the user change it.
+
+**Consequences:** multiple local services can coexist. The user must update the
+panel port if the daemon had to move. Auto-discovery is a possible later
+improvement.
+
+## D-012 — On-demand reader injection
+
+**Accepted 2026-12-13.**
+
+The page reader is an unlisted WXT script injected with `scripting.executeScript`
+when the user clicks **Fill this page**. It is not a manifest content script
+with broad host permissions.
+
+**Consequences:** no background access to every page. The extension needs
+`activeTab` and `scripting`, and the user must click the toolbar icon on the
+tab they want to fill.
+
+## D-013 — No PyTorch, no Electron, CPU-first
+
+**Accepted 2026-12-13.**
+
+The daemon is Python + FastAPI. The UI is the browser's own side panel. Model
+inference will use a local runtime over HTTP (Ollama/LM Studio/llama.cpp), not a
+bundled PyTorch stack.
+
+**Consequences:** small install, works on CPU, easy model swapping. It depends
+on the user installing or downloading a model runtime later. The 4 GB GPU is a
+bonus, not a requirement.
+
+## D-014 — Chrome and Firefox only
+
+**Accepted 2026-12-13.**
+
+Safari and mobile browsers are out of scope for now.
+
+**Consequences:** one shared extension codebase and a manageable test matrix.
+Safari may require a separate wrapper and signing process later.
+
+## D-015 — Data folders via platformdirs
+
+**Accepted 2026-12-13.**
+
+Use `platformdirs.user_data_dir("micro-pen")` and allow
+`MICRO_PEN_DATA_DIR` as an override for tests and advanced users.
+
+**Consequences:** native paths on Linux, macOS and Windows; tests are isolated.
+Windows ACLs, not POSIX `chmod`, protect the folder there.
+
+## D-016 — Documentation and meta are part of the deliverable
+
+**Accepted 2026-12-13.**
+
+Every stage updates `README.md`, `docs/` and `micro_pen_meta/`. Meta files are
+tracked; runtime data is not.
+
+**Consequences:** a little overhead per stage, but a new session or reviewer can
+resume without reconstructing context.
+
+## D-017 — MIT licence
+
+**Accepted 2026-12-13.**
+
+The GitHub repository was created with an MIT `LICENSE` (copyright 2026
+nomadka). `daemon/pyproject.toml` declares MIT to match.
+
+**Consequences:** the code can be reused and modified with attribution. Model
+files and third-party assets keep their own licences, which are recorded with
+the stage-2 benchmark. Changing the licence later means changing both the root
+`LICENSE` and the package metadata.
+
+## Open decisions
+
+- How model files are obtained, licensed and verified.
+- Whether to encrypt the audit database/screenshots at rest by default.
+- Site-memory format, opt-in UX and expiry.
+- Windows/macOS CI or hardware test matrix.
+- Signed-package distribution and update channel.
