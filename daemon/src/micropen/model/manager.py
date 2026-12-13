@@ -34,6 +34,7 @@ class ModelInfo:
     licence: str | None = None
     description: str = ""
     is_default: bool = False
+    ollama_name: str | None = None  # Name used in Ollama (e.g., "micro-pen-qwen3-4b")
 
 
 # Known model configurations for easy downloading
@@ -137,8 +138,8 @@ class ModelManager:
                 return m
         return None
 
-    def set_default(self, name: str) -> bool:
-        """Mark a model as default."""
+    def set_default(self, name: str, ensure_in_runtime: bool = True) -> bool:
+        """Mark a model as default and optionally ensure it's installed in the runtime."""
         model = self.get_model(name)
         if not model:
             return False
@@ -146,6 +147,20 @@ class ModelManager:
             m.is_default = False
         model.is_default = True
         self._save_registry()
+
+        # Try to ensure the model is installed in the runtime
+        if ensure_in_runtime:
+            try:
+                from .runtime import detect_runtimes
+                runtimes = detect_runtimes()
+                for runtime in runtimes:
+                    if runtime.kind == model.runtime_kind:
+                        self.ensure_model_in_runtime(runtime, model.name)
+                        break
+            except Exception:
+                # Best effort - don't fail if runtime not available
+                pass
+
         return True
 
     def remove_model(self, name: str) -> bool:
@@ -247,11 +262,11 @@ class ModelManager:
     def install_model_for_runtime(self, runtime: RuntimeInfo, model_name: str) -> bool:
         """Install a model file into the runtime's model directory.
 
-        For Ollama: copies to ~/.ollama/models (or uses `ollama create`)
+        For Ollama: creates model via `ollama create` with a Modelfile
         For llama.cpp: file just needs to be accessible
         For LM Studio: uses its model directory
 
-        This is a best-effort helper; user may need to configure runtime manually.
+        Returns True if installation was attempted (success not guaranteed).
         """
         model = self.get_model(model_name)
         if not model:
@@ -262,9 +277,7 @@ class ModelManager:
             return False
 
         if runtime.kind == RuntimeKind.OLLAMA:
-            # Ollama uses Modelfile; we'd need to create one
-            # For now, just inform user
-            return False
+            return self._install_ollama_model(model)
         elif runtime.kind == RuntimeKind.LLAMA_CPP:
             # llama.cpp server loads GGUF directly; ensure accessible
             return True
@@ -273,6 +286,77 @@ class ModelManager:
             return False
 
         return False
+
+    def _install_ollama_model(self, model: ModelInfo) -> bool:
+        """Create an Ollama model from the GGUF file using ollama create."""
+        import subprocess
+        import tempfile
+
+        src = self.models_dir / model.filename
+        if not src.exists():
+            return False
+
+        # Create a Modelfile
+        modelfile_content = f"""FROM {src}
+PARAMETER temperature 0.1
+PARAMETER num_ctx 4096
+"""
+
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', suffix='.modelfile', delete=False) as f:
+                f.write(modelfile_content)
+                modelfile_path = f.name
+
+            # Create model name for Ollama (sanitize)
+            ollama_name = f"micro-pen-{model.name.lower().replace(' ', '-').replace('(', '').replace(')', '').replace('_', '-')}"
+
+            result = subprocess.run(
+                ["ollama", "create", ollama_name, "-f", modelfile_path],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+
+            # Clean up temp file
+            try:
+                Path(modelfile_path).unlink()
+            except Exception:
+                pass
+
+            if result.returncode == 0:
+                # Store the Ollama model name in the model info for future reference
+                model.ollama_name = ollama_name
+                self._save_registry()
+                return True
+            else:
+                print(f"Ollama create failed: {result.stderr}")
+                return False
+
+        except Exception as e:
+            print(f"Failed to create Ollama model: {e}")
+            return False
+
+    def ensure_model_in_runtime(self, runtime: RuntimeInfo, model_name: str) -> bool:
+        """Ensure a model is available in the runtime. Install if needed."""
+        model = self.get_model(model_name)
+        if not model:
+            return False
+
+        # Check if model already exists in runtime (by ollama_name or derived name)
+        ollama_name = model.ollama_name
+        if ollama_name and f"{ollama_name}:latest" in runtime.models:
+            return True
+
+        # Also check by derived name pattern
+        derived_name = f"micro-pen-{model.name.lower().replace(' ', '-').replace('(', '').replace(')', '').replace('_', '-')}"
+        if f"{derived_name}:latest" in runtime.models:
+            # Update the stored ollama_name
+            model.ollama_name = derived_name
+            self._save_registry()
+            return True
+
+        # Try to install
+        return self.install_model_for_runtime(runtime, model_name)
 
     def get_model_path(self, name: str) -> Path | None:
         """Get the full path to a model file."""
