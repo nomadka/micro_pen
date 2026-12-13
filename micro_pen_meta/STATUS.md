@@ -4,8 +4,8 @@
 **Stage:** 1 — foundation — **complete**
 **Next stage:** 2 — local model, benchmark and document access
 **Git:** `main` is pushed to
-[github.com/nomadka/micro_pen](https://github.com/nomadka/micro_pen) at commit
-`20e07fd`, on top of the repository's initial README/LICENSE commit. The author
+[github.com/nomadka/micro_pen](https://github.com/nomadka/micro_pen). The stage-1
+commit sits on top of the repository's initial README/LICENSE commit. The author
 is `nomadka <99560125+nomadka@users.noreply.github.com>`.
 
 ## What works
@@ -45,7 +45,7 @@ is `nomadka <99560125+nomadka@users.noreply.github.com>`.
 | Firefox lint | `web-ext lint` | 0 errors, 1 Android minimum-version warning |
 | Chrome extension E2E | `python scripts/smoke.py --chrome` | loaded service worker, connected, 21 facts, chat reply OK |
 | Reader/apply E2E | `python scripts/reader_smoke.py` | 10 fields collected, 8 applied/verified on a real local form |
-| Remote push | `git push origin main` | `20e07fd` on github.com/nomadka/micro_pen |
+| Remote push | `git push origin main` | `main` tracks github.com/nomadka/micro_pen |
 
 The E2E checks ran on Linux with Chromium 159.0.8154.58 and Firefox 161.0.1.
 The Python environment is 3.14.4 at `/home/nomad/codebase/projects/micro_pen/micro_pen`.
