@@ -64,6 +64,13 @@ def main(argv: list[str] | None = None) -> int:
     model_sub.add_parser("runtimes", help="Detect available runtimes.")
     download = model_sub.add_parser("download", help="Download a known model.")
     download.add_argument("key", help="Model key (e.g., qwen3-4b-q4_k_m).")
+    add = model_sub.add_parser("add", help="Download and register a model from Hugging Face.")
+    add.add_argument("repo", help="Hugging Face repo (e.g., Qwen/Qwen3-4B-GGUF).")
+    add.add_argument("filename", help="GGUF filename in the repo (e.g., qwen3-4b-q4_k_m.gguf).")
+    add.add_argument("--key", help="Custom key for the model (default: derived from filename).")
+    add.add_argument("--name", help="Display name (default: derived from filename).")
+    add.add_argument("--quant", default="Q4_K_M", help="Quantization tag (default: Q4_K_M).")
+    add.add_argument("--license", default="Unknown", help="License (default: Unknown).")
     select = model_sub.add_parser("select", help="Set the default model.")
     select.add_argument("name", help="Model name or key.")
     remove = model_sub.add_parser("remove", help="Remove a downloaded model.")
@@ -252,6 +259,103 @@ def _model_known() -> int:
         print(f"  Source:      {spec['url']}")
         print()
     print("Usage: micro-pen model download <key>")
+    _print_more_models_hint()
+    return 0
+
+
+def _print_more_models_hint() -> None:
+    print()
+    print("💡 More open models can be downloaded from Hugging Face:")
+    print("   https://huggingface.co/models?library=gguf&sort=downloads")
+    print("   Use 'micro-pen model add <repo> <filename>' to add any GGUF model.")
+
+
+def _model_add(args, manager: ModelManager) -> int:
+    """Download a GGUF model from Hugging Face and register it."""
+    import hashlib
+    import urllib.request
+    from pathlib import Path
+
+    repo = args.repo
+    filename = args.filename
+    key = args.key or filename.replace(".gguf", "").replace(".GGUF", "")
+    name = args.name or key.replace("-", " ").replace("_", " ").title()
+    quant = args.quant
+    license = args.license
+
+    # Construct Hugging Face URL
+    url = f"https://huggingface.co/{repo}/resolve/main/{filename}"
+    dest = manager.models_dir / filename
+
+    if dest.exists():
+        print(f"File already exists: {dest}")
+        # Still register if not registered
+        existing = manager.get_model(filename)
+        if existing:
+            print(f"Already registered as: {existing.name}")
+            return 0
+
+    print(f"Downloading from {url}...")
+    print(f"Destination: {dest}")
+
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "micro-pen/0.1"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            total = int(resp.headers.get("Content-Length", 0))
+            downloaded = 0
+            with dest.open("wb") as f:
+                while True:
+                    chunk = resp.read(8192)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    downloaded += len(chunk)
+                    if total > 0:
+                        pct = downloaded * 100 // total
+                        print(f"\r  {pct}% ({downloaded // 1024 // 1024} / {total // 1024 // 1024} MB)", end="", flush=True)
+                    else:
+                        print(f"\r  {downloaded // 1024 // 1024} MB downloaded", end="", flush=True)
+    except Exception as e:
+        if dest.exists():
+            dest.unlink()
+        print(f"\n  Error: {e}")
+        return 1
+
+    # Compute SHA256
+    sha256 = None
+    if dest.exists():
+        h = hashlib.sha256()
+        with dest.open("rb") as f:
+            for chunk in iter(lambda: f.read(8192), b""):
+                h.update(chunk)
+        sha256 = h.hexdigest()
+
+    # Register in manager
+    model_info = manager._registry[key] = manager._registry.get(key)
+    # We need to add a method to ModelManager for custom registration
+    # For now, let's manually create and save
+    from .model.manager import ModelInfo
+    from .model.runtime import RuntimeKind
+
+    info = ModelInfo(
+        name=name,
+        filename=filename,
+        size_bytes=dest.stat().st_size,
+        runtime_kind=RuntimeKind.OLLAMA,  # Default to Ollama-compatible
+        quantization=quant,
+        source_url=url,
+        sha256=sha256,
+        licence=license,
+        description=f"Custom model from {repo}",
+        is_default=len(manager._registry) == 1,
+    )
+    manager._registry[key] = info
+    manager._save_registry()
+
+    print(f"\n  ✓ Done: {info.name} ({info.size_bytes // 1024 // 1024} MB)")
+    print(f"  Key: {key}")
+    print(f"  Registered and ready to use with 'micro-pen model select {key}'")
+    _print_more_models_hint()
     return 0
 
 
@@ -296,10 +400,14 @@ def _model_cmd(args) -> int:
                     print(f"\r  {downloaded // 1024 // 1024} MB downloaded", end="", flush=True)
             model_info = manager.download_model(args.key, progress_callback=progress)
             print(f"\n  Done: {model_info.name} ({model_info.size_bytes // 1024 // 1024} MB)")
+            _print_more_models_hint()
             return 0
         except Exception as e:
             print(f"\n  Error: {e}")
             return 1
+
+    if args.model_command == "add":
+        return _model_add(args, manager)
 
     if args.model_command == "select":
         if manager.set_default(args.name):
