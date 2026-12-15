@@ -87,13 +87,14 @@ def main(argv: list[str] | None = None) -> int:
     runtime_sub.add_parser("stop", help="Stop the running runtime.")
     runtime_sub.add_parser("status", help="Show runtime status.")
 
-    doc = subparsers.add_parser("doc", help="Manage document folders.")
+    doc = subparsers.add_parser("doc", help="Manage document folders and attachments.")
     doc_sub = doc.add_subparsers(dest="doc_command", required=True)
     doc_sub.add_parser("folders", help="List allowed document folders.")
     doc_list = doc_sub.add_parser("list", help="List files in a folder.")
     doc_list.add_argument("path", help="Folder path.")
     doc_list.add_argument("--recursive", action="store_true", default=True)
     doc_list.add_argument("--ext", action="append", help="File extension filter (e.g., .pdf).")
+    doc_sub.add_parser("attachments", help="Show the attachments directory path (put files here to upload).")
 
     fill = subparsers.add_parser("fill", help="Plan and apply a fill from a local form file.")
     fill.add_argument("file", help="HTML file with a form.")
@@ -607,6 +608,21 @@ def _doc_cmd(args) -> int:
                 continue
             stat = entry.stat()
             print(f"  {entry.name} ({stat.st_size} bytes)")
+        return 0
+
+    if args.doc_command == "attachments":
+        from .paths import attachments_dir
+        path = attachments_dir()
+        print(f"Attachments directory: {path}")
+        print("Place files you want to upload in this directory.")
+        print("The agent will look here for file upload fields.")
+        if path.exists():
+            for entry in path.rglob("*"):
+                if entry.is_file():
+                    stat = entry.stat()
+                    print(f"  {entry.name} ({stat.st_size} bytes)")
+        else:
+            print("  (empty)")
         return 0
 
     return 1

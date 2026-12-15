@@ -117,3 +117,14 @@ def models_dir() -> Path:
     path = data_dir() / "models"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def attachments_dir() -> Path:
+    """Directory for user-provided files to upload (attachments).
+
+    Users place files they want to upload in <profile_dir>/attachments/.
+    The agent only looks here unless user explicitly specifies otherwise.
+    """
+    path = profile_dir() / "attachments"
+    path.mkdir(parents=True, exist_ok=True)
+    return path

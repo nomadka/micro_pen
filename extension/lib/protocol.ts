@@ -175,6 +175,14 @@ export type DocumentListResponse = {
   files: DocumentFile[];
 };
 
+export type AttachmentsListRequest = {
+  extensions?: string[];
+};
+
+export type AttachmentsListResponse = {
+  files: DocumentFile[];
+};
+
 export type FileUploadProposal = {
   field_id: string;
   label: string;

@@ -32,7 +32,7 @@ from .model import (
     ModelError,
 )
 from .model.manager import KNOWN_MODELS
-from .paths import audit_db_path, data_dir, profile_path
+from .paths import attachments_dir, audit_db_path, data_dir, profile_path
 from .profile.parser import ProfileError, load_profile
 from .protocol import (
     PROTOCOL_VERSION,
@@ -539,24 +539,19 @@ async def _handle_message(app: FastAPI, websocket: WebSocket, message: object) -
             return
 
         if message_type == "file.upload.propose":
-            # Propose a file for upload field
+            # Propose a file for upload field from the attachments directory
             try:
                 profile = _reload_profile(app)
                 field_label = payload.get("label", "").lower()
-                # Search allowed folders for matching files
+                attachments_path = attachments_dir()
                 candidates = []
-                for doc in profile.documents:
-                    if not doc.granted:
-                        continue
-                    doc_path = Path(doc.path).expanduser()
-                    if not doc_path.exists():
-                        continue
-                    for entry in doc_path.rglob("*"):
+                if attachments_path.exists():
+                    for entry in attachments_path.rglob("*"):
                         if not entry.is_file():
                             continue
                         # Simple matching: filename contains field label keywords
                         name_lower = entry.name.lower()
-                        if any(kw in name_lower for kw in field_label.split()):
+                        if any(kw in name_lower for kw in field_label.split()) or not field_label:
                             stat = entry.stat()
                             candidates.append({
                                 "path": str(entry),
@@ -572,8 +567,33 @@ async def _handle_message(app: FastAPI, websocket: WebSocket, message: object) -
                     "requires_confirmation": True,
                 }
                 await websocket.send_json(envelope("file.upload.propose", request_id, **response))
-            except ProfileError:
+            except Exception:
                 await websocket.send_json(envelope("file.upload.propose", request_id, proposed_file=None, alternatives=[], requires_confirmation=True))
+            return
+
+        if message_type == "attachments.list":
+            # List files in the attachments directory
+            try:
+                extensions = set(payload.get("extensions") or [])
+                attachments_path = attachments_dir()
+                files = []
+                if attachments_path.exists():
+                    for entry in attachments_path.rglob("*"):
+                        if not entry.is_file():
+                            continue
+                        if extensions and entry.suffix.lower() not in extensions:
+                            continue
+                        stat = entry.stat()
+                        files.append({
+                            "path": str(entry),
+                            "name": entry.name,
+                            "size_bytes": stat.st_size,
+                            "mime_type": None,
+                            "modified_at": str(stat.st_mtime),
+                        })
+                await websocket.send_json(envelope("attachments.list", request_id, files=files))
+            except Exception as e:
+                await websocket.send_json(envelope("error", request_id, error=str(e)))
             return
 
         # --- Stage 2: Doctor/CLI ---

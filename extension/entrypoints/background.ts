@@ -383,6 +383,12 @@ async function handle(message: Record<string, any>): Promise<Record<string, any>
       return { ok: true, ...response };
     }
 
+    case "attachments.list": {
+      const daemon = await getClient();
+      const response = await daemon.request("attachments.list", { extensions: message.extensions ?? null });
+      return { ok: true, files: response.files };
+    }
+
     // --- Stage 2: Doctor ---
 
     case "doctor": {

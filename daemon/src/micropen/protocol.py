@@ -165,6 +165,14 @@ class DocumentListResponse(BaseModel):
     files: list[DocumentFile]
 
 
+class AttachmentsListRequest(BaseModel):
+    extensions: list[str] | None = None  # e.g., [".pdf", ".png", ".jpg"]
+
+
+class AttachmentsListResponse(BaseModel):
+    files: list[DocumentFile]
+
+
 class FileUploadProposal(BaseModel):
     """Proposal for a file upload field."""
     field_id: str
