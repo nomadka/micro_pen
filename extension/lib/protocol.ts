@@ -172,7 +172,20 @@ export type DocumentListRequest = {
 };
 
 export type DocumentListResponse = {
-  files: DocumentFile[];
+  folders: Array<{ path: string; label: string; granted: boolean }>;
+};
+
+export type DocumentReadRequest = {
+  path: string;
+};
+
+export type DocumentReadResponse = {
+  path: string;
+  name: string;
+  size_bytes: number;
+  mime_type: string;
+  content: string;
+  truncated: boolean;
 };
 
 export type AttachmentsListRequest = {

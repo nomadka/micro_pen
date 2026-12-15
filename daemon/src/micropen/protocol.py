@@ -162,7 +162,20 @@ class DocumentListRequest(BaseModel):
 
 
 class DocumentListResponse(BaseModel):
-    files: list[DocumentFile]
+    folders: list[dict[str, Any]]  # path, label, granted
+
+
+class DocumentReadRequest(BaseModel):
+    path: str
+
+
+class DocumentReadResponse(BaseModel):
+    path: str
+    name: str
+    size_bytes: int
+    mime_type: str
+    content: str
+    truncated: bool = False
 
 
 class AttachmentsListRequest(BaseModel):

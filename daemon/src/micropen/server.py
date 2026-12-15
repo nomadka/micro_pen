@@ -596,6 +596,87 @@ async def _handle_message(app: FastAPI, websocket: WebSocket, message: object) -
                 await websocket.send_json(envelope("error", request_id, error=str(e)))
             return
 
+        if message_type == "documents.list":
+            # List allowed document folders from profile
+            try:
+                profile = _reload_profile(app)
+                folders = []
+                for doc in profile.documents:
+                    doc_path = Path(doc.get("path", "")).expanduser()
+                    if doc_path.exists():
+                        folders.append({
+                            "path": str(doc_path),
+                            "label": doc.get("label", doc_path.name),
+                            "granted": True,
+                        })
+                await websocket.send_json(envelope("documents.list", request_id, folders=folders))
+            except Exception as e:
+                await websocket.send_json(envelope("error", request_id, error=str(e)))
+            return
+
+        if message_type == "document.read":
+            # Read a document from allowed folders and return content
+            try:
+                profile = _reload_profile(app)
+                requested_path = Path(payload.get("path", "")).expanduser()
+                
+                # Check if path is under an allowed document folder
+                allowed = False
+                for doc in profile.documents:
+                    doc_path = Path(doc.get("path", "")).expanduser()
+                    try:
+                        requested_path.relative_to(doc_path)
+                        allowed = True
+                        break
+                    except ValueError:
+                        continue
+                
+                if not allowed:
+                    await websocket.send_json(envelope("error", request_id, error="Path not in allowed document folders"))
+                    return
+                
+                if not requested_path.exists() or not requested_path.is_file():
+                    await websocket.send_json(envelope("error", request_id, error="File not found"))
+                    return
+                
+                # Read file content (simple text extraction)
+                content = ""
+                mime_type = "text/plain"
+                suffix = requested_path.suffix.lower()
+                
+                if suffix in {".txt", ".md", ".json", ".yaml", ".yml", ".csv", ".xml", ".html"}:
+                    try:
+                        content = requested_path.read_text(encoding="utf-8")
+                    except UnicodeDecodeError:
+                        content = "[Binary file - cannot display as text]"
+                elif suffix == ".pdf":
+                    # Try to extract text from PDF
+                    try:
+                        import pdfplumber
+                        with pdfplumber.open(requested_path) as pdf:
+                            pages = [page.extract_text() for page in pdf.pages]
+                            content = "\n".join(filter(None, pages))
+                        mime_type = "application/pdf"
+                    except ImportError:
+                        content = "[PDF file - pdfplumber not installed]"
+                    except Exception as e:
+                        content = f"[Error reading PDF: {e}]"
+                else:
+                    content = f"[Unsupported file type: {suffix}]"
+                
+                response = {
+                    "path": str(requested_path),
+                    "name": requested_path.name,
+                    "size_bytes": requested_path.stat().st_size,
+                    "mime_type": mime_type,
+                    "content": content[:50000],  # Limit content size
+                    "truncated": len(content) > 50000,
+                }
+                await websocket.send_json(envelope("document.read", request_id, **response))
+            except Exception as e:
+                await websocket.send_json(envelope("error", request_id, error=str(e)))
+            return
+
         # --- Stage 2: Doctor/CLI ---
 
         if message_type == "doctor":

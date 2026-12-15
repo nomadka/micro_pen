@@ -369,12 +369,14 @@ async function handle(message: Record<string, any>): Promise<Record<string, any>
 
     case "doc.list": {
       const daemon = await getClient();
-      const response = await daemon.request("document.list", {
-        path: message.path,
-        recursive: message.recursive ?? true,
-        extensions: message.extensions ?? null,
-      });
-      return { ok: true, files: response.files };
+      const response = await daemon.request("documents.list");
+      return { ok: true, folders: response.folders };
+    }
+
+    case "document.read": {
+      const daemon = await getClient();
+      const response = await daemon.request("document.read", { path: message.path });
+      return { ok: true, ...response };
     }
 
     case "file.upload.propose": {
