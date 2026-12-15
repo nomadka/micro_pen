@@ -27,9 +27,16 @@ runtime.json
 profile.md
 screenshots/
 artifacts/
+models/
+logs/
+# Custom profile directory (if user sets MICRO_PEN_PROFILE_DIR)
+micro-pen-data/
 
 # Editors / OS
 .DS_Store
 Thumbs.db
 .idea/
 .vscode/
+opencode.json
+
+
