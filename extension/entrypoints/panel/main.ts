@@ -20,16 +20,11 @@ app.innerHTML = `
       <div class="brand"><span class="logo">mp</span><span>micro pen</span></div>
       <div class="top-right">
         <span id="status" class="status" data-status="idle" title="Not connected">●</span>
-        <button id="settings-btn" class="icon" title="Settings">Settings</button>
       </div>
     </header>
     <main id="messages" class="messages"></main>
-    <div class="quickbar">
-      <button id="fill-btn" class="primary">Fill this page</button>
-    </div>
     <form id="composer" class="composer">
-      <input id="chat-input" autocomplete="off" placeholder="Ask micro pen..." />
-      <button type="submit" class="send">Send</button>
+      <input id="chat-input" autocomplete="off" placeholder="Type /help for commands..." spellcheck="false" />
     </form>
   </div>
   <div id="settings" class="overlay hidden">
@@ -96,10 +91,9 @@ function scrollDown(): void {
   });
 }
 
-function addMessage(role: Role, text: string): HTMLDivElement {
+function addMessage(role: Role, html: string): HTMLDivElement {
   const node = make("div", `msg ${role}`);
-  const body = make("div", "body", text);
-  node.append(body);
+  node.innerHTML = html;
   messages.append(node);
   scrollDown();
   return node;
@@ -113,7 +107,6 @@ function setStatus(status: string, detail = ""): void {
 
 function openSettings(): void {
   settingsOverlay.classList.remove("hidden");
-  tokenInput.focus();
 }
 
 function closeSettings(): void {
@@ -124,6 +117,419 @@ function shortKey(key: string): string {
   return key.split(".").slice(-2).join(".");
 }
 
+async function loadProfile(): Promise<void> {
+  try {
+    const result = await send({ kind: "profile" });
+    const profile = result.profile;
+    profileInfo.textContent = `${profile.name || "No name yet"} · ${profile.facts} facts`;
+  } catch (error) {
+    profileInfo.textContent = errorMessage(error);
+  }
+}
+
+// ===== Command System =====
+
+type CommandHandler = (args: string[]) => Promise<void>;
+
+interface Command {
+  name: string;
+  aliases: string[];
+  description: string;
+  usage: string;
+  handler: CommandHandler;
+}
+
+const commands = new Map<string, Command>();
+
+function registerCommand(cmd: Command): void {
+  commands.set(cmd.name, cmd);
+  for (const alias of cmd.aliases) {
+    commands.set(alias, cmd);
+  }
+}
+
+function formatHelp(): string {
+  const lines = ["<b>Available commands:</b>"];
+  const seen = new Set<string>();
+  for (const cmd of commands.values()) {
+    if (seen.has(cmd.name)) continue;
+    seen.add(cmd.name);
+    const aliases = cmd.aliases.length ? ` (${cmd.aliases.join(", ")})` : "";
+    lines.push(`<code>/${cmd.name}${cmd.usage}</code>${aliases} — ${cmd.description}`);
+  }
+  lines.push("", "<i>Tip: type <code>/help</code> anytime to see this.</i>");
+  return lines.join("<br>");
+}
+
+async function executeCommand(input: string): Promise<void> {
+  const trimmed = input.trim();
+  if (!trimmed.startsWith("/")) {
+    await handleChat(trimmed);
+    return;
+  }
+
+  const parts = trimmed.slice(1).split(/\s+/);
+  const name = parts[0].toLowerCase();
+  const args = parts.slice(1);
+
+  const cmd = commands.get(name);
+  if (!cmd) {
+    addMessage("system", `Unknown command: <code>/${name}</code>. Type <code>/help</code> for commands.`);
+    return;
+  }
+
+  try {
+    await cmd.handler(args);
+  } catch (error) {
+    addMessage("system", `Command failed: ${errorMessage(error)}`);
+  }
+}
+
+// ===== Command Implementations =====
+
+async function cmdHelp(): Promise<void> {
+  addMessage("assistant", formatHelp());
+}
+
+async function cmdInit(args: string[]): Promise<void> {
+  const force = args.includes("--force") || args.includes("-f");
+  const demo = args.includes("--demo");
+  addMessage("system", "Creating profile...");
+  try {
+    const result = await send({ kind: "init", demo, force });
+    addMessage("assistant", `Profile created: ${result.path}`);
+    await loadProfile();
+  } catch (error) {
+    addMessage("system", `Failed: ${errorMessage(error)}`);
+  }
+}
+
+async function cmdFill(args: string[]): Promise<void> {
+  const useAttachments = args.includes("--attachments") || args.includes("-a");
+  
+  fillButton.disabled = true;
+  const original = fillButton.textContent;
+  fillButton.textContent = "Reading...";
+
+  try {
+    addMessage("system", "Collecting form fields...");
+    const collected = await send({ kind: "collect" });
+    const snapshot = collected.snapshot;
+    const fields = snapshot?.fields?.length ?? 0;
+    
+    if (fields === 0) {
+      addMessage("assistant", "No form fields found on this page.");
+      return;
+    }
+
+    addMessage("system", `Found ${fields} fields on ${snapshot.title || snapshot.url}.`);
+    addMessage("assistant", "Preparing values from your profile...");
+
+    const planned = await send({ kind: "plan", snapshot });
+    const plan = planned.plan as Plan;
+    
+    if (plan.proposals.length === 0 && plan.unresolved.length === 0) {
+      addMessage("assistant", "Nothing I could prepare for this page.");
+      return;
+    }
+    renderPlan(plan);
+  } catch (error) {
+    addMessage("system", `Could not read this page: ${errorMessage(error)}`);
+    if (String(errorMessage(error)).toLowerCase().includes("token")) openSettings();
+  } finally {
+    fillButton.disabled = false;
+    fillButton.textContent = original || "Fill this page";
+  }
+}
+
+async function cmdModel(args: string[]): Promise<void> {
+  const sub = args[0]?.toLowerCase();
+  
+  if (!sub || sub === "list") {
+    const result = await send({ kind: "model.list" });
+    const models = result.models as Array<{name: string; filename: string; size_bytes: number; quantization: string; is_default: boolean}>;
+    if (!models.length) {
+      addMessage("assistant", "No models downloaded. Use <code>/model download &lt;key&gt;</code>.");
+      return;
+    }
+    let html = "<b>Downloaded models:</b><ul>";
+    for (const m of models) {
+      const def = m.is_default ? " <b>(default)</b>" : "";
+      html += `<li>${m.name} [${m.filename}] ${(m.size_bytes/1024/1024).toFixed(0)} MB ${m.quantization}${def}</li>`;
+    }
+    html += "</ul>";
+    addMessage("assistant", html);
+    return;
+  }
+
+  if (sub === "runtimes") {
+    const result = await send({ kind: "runtime.list", include_cloud: true });
+    const runtimes = result.runtimes as Array<{kind: string; name: string; base_url: string; device?: string; models: string[]; requires_warning: boolean}>;
+    if (!runtimes.length) {
+      addMessage("assistant", "No runtimes detected. Install Ollama, LM Studio, or llama.cpp server.");
+      return;
+    }
+    let html = "<b>Available runtimes:</b><ul>";
+    for (const r of runtimes) {
+      const warn = r.requires_warning ? " ⚠️ <i>cloud</i>" : "";
+      html += `<li>${r.kind}: ${r.name} at ${r.base_url} (${r.device || "unknown"})${warn}`;
+      if (r.models.length) html += ` — models: ${r.models.slice(0,3).join(", ")}${r.models.length>3?"...":""}`;
+      html += "</li>";
+    }
+    html += "</ul>";
+    addMessage("assistant", html);
+    return;
+  }
+
+  if (sub === "download") {
+    const key = args[1];
+    if (!key) {
+      addMessage("system", "Usage: <code>/model download &lt;key&gt;</code>");
+      return;
+    }
+    addMessage("system", `Downloading ${key}...`);
+    try {
+      const result = await send({ kind: "model.download", key });
+      if (result.success) {
+        addMessage("assistant", `Downloaded: ${result.model?.name}`);
+      } else {
+        addMessage("system", `Failed: ${result.error}`);
+      }
+    } catch (error) {
+      addMessage("system", `Failed: ${errorMessage(error)}`);
+    }
+    return;
+  }
+
+  if (sub === "select") {
+    const name = args[1];
+    if (!name) {
+      addMessage("system", "Usage: <code>/model select &lt;name&gt;</code>");
+      return;
+    }
+    const result = await send({ kind: "model.select", name });
+    if (result.ok) {
+      addMessage("assistant", `Default model: ${result.model?.name}`);
+    } else {
+      addMessage("system", `Failed: ${result.error}`);
+    }
+    return;
+  }
+
+  if (sub === "remove") {
+    const name = args[1];
+    if (!name) {
+      addMessage("system", "Usage: <code>/model remove &lt;name&gt;</code>");
+      return;
+    }
+    const result = await send({ kind: "model.remove", name });
+    addMessage("assistant", result.ok ? `Removed: ${name}` : `Failed: ${result.error}`);
+    return;
+  }
+
+  if (sub === "chat") {
+    const result = await send({ kind: "model.chat" });
+    addMessage("assistant", `Chatting with ${result.model} on ${result.device}. Type <code>/exit</code> to quit.`);
+    chatMode = true;
+    addMessage("system", "Entering chat mode. Type <code>/exit</code> to return.");
+    return;
+  }
+
+  addMessage("system", `Unknown model command: ${sub}. Try <code>/model list</code>, <code>/model runtimes</code>, <code>/model download</code>, <code>/model select</code>, <code>/model remove</code>, <code>/model chat</code>.`);
+}
+
+async function cmdDoc(args: string[]): Promise<void> {
+  const sub = args[0]?.toLowerCase();
+  
+  if (!sub || sub === "folders" || sub === "list") {
+    const result = await send({ kind: "doc.folders" });
+    const folders = result.folders as Array<{path: string; label: string; granted: boolean}>;
+    if (!folders.length) {
+      addMessage("assistant", "No document folders configured. Add to profile.md under <code>documents:</code>.");
+      return;
+    }
+    let html = "<b>Document folders:</b><ul>";
+    for (const f of folders) {
+      html += `<li>${f.label}: <code>${f.path}</code> ${f.granted ? "✅" : "⏳"}</li>`;
+    }
+    html += "</ul>";
+    addMessage("assistant", html);
+    return;
+  }
+
+  if (sub === "read") {
+    const path = args[1];
+    if (!path) {
+      addMessage("system", "Usage: <code>/doc read &lt;path&gt;</code>");
+      return;
+    }
+    addMessage("system", `Reading ${path}...`);
+    try {
+      const result = await send({ kind: "document.read", path });
+      const content = result.content;
+      const truncated = result.truncated ? " … <i>(truncated)</i>" : "";
+      addMessage("assistant", `<pre>${escapeHtml(content)}${truncated}</pre>`);
+    } catch (error) {
+      addMessage("system", `Failed: ${errorMessage(error)}`);
+    }
+    return;
+  }
+
+  addMessage("system", `Unknown doc command: ${sub}. Try <code>/doc folders</code>, <code>/doc read &lt;path&gt;</code>.`);
+}
+
+async function cmdAttachments(args: string[]): Promise<void> {
+  const result = await send({ kind: "attachments.list" });
+  const files = result.files as Array<{path: string; name: string; size_bytes: number}>;
+  if (!files.length) {
+    addMessage("assistant", "No files in attachments directory. Put files in <code>profile/attachments/</code> to upload.");
+    return;
+  }
+  let html = "<b>Attachments:</b><ul>";
+  for (const f of files) {
+    html += `<li>${f.name} (${(f.size_bytes/1024).toFixed(1)} KB)</li>`;
+  }
+  html += "</ul>";
+  addMessage("assistant", html);
+}
+
+async function cmdProfile(args: string[]): Promise<void> {
+  const sub = args[0]?.toLowerCase();
+  
+  if (!sub || sub === "show") {
+    await loadProfile();
+    return;
+  }
+  
+  if (sub === "keys") {
+    const result = await send({ kind: "profile" });
+    const profile = result.profile;
+    let html = "<b>Profile keys:</b><ul>";
+    for (const key of Object.keys(profile.facts || {}).sort()) {
+      html += `<li><code>${key}</code></li>`;
+    }
+    html += "</ul>";
+    addMessage("assistant", html);
+    return;
+  }
+
+  if (sub === "check") {
+    const result = await send({ kind: "profile" });
+    const profile = result.profile;
+    if (profile.warnings.length) {
+      let html = "<b>Warnings:</b><ul>";
+      for (const w of profile.warnings) html += `<li>${w}</li>`;
+      html += "</ul>";
+      addMessage("system", html);
+    } else {
+      addMessage("assistant", "Profile is valid ✓");
+    }
+    return;
+  }
+
+  addMessage("system", `Unknown profile command: ${sub}. Try <code>/profile show</code>, <code>/profile keys</code>, <code>/profile check</code>.`);
+}
+
+async function cmdRuntime(args: string[]): Promise<void> {
+  const sub = args[0]?.toLowerCase();
+  
+  if (!sub || sub === "status") {
+    const result = await send({ kind: "runtime.list" });
+    const runtimes = result.runtimes;
+    if (!runtimes.length) {
+      addMessage("assistant", "No runtimes detected.");
+      return;
+    }
+    let html = "<b>Runtimes:</b><ul>";
+    for (const r of runtimes) {
+      const warn = r.requires_warning ? " ⚠️" : "";
+      html += `<li>${r.name} (${r.kind}) at ${r.base_url} — ${r.models.length} models${warn}</li>`;
+    }
+    html += "</ul>";
+    addMessage("assistant", html);
+    return;
+  }
+
+  if (sub === "start") {
+    addMessage("system", "Start the runtime manually (e.g., <code>ollama serve</code>).");
+    return;
+  }
+
+  addMessage("system", `Unknown runtime command: ${sub}. Try <code>/runtime status</code>.`);
+}
+
+async function cmdSettings(args: string[]): Promise<void> {
+  const sub = args[0]?.toLowerCase();
+  
+  if (!sub || sub === "show") {
+    const result = await send({ kind: "settings.get" });
+    const s = result.settings;
+    addMessage("assistant", `Token: ${s.token ? "••••••••" : "not set"}<br>Port: ${s.port}`);
+    return;
+  }
+
+  if (sub === "token") {
+    const token = args[1];
+    if (!token) {
+      addMessage("system", "Usage: <code>/settings token &lt;token&gt;</code>");
+      return;
+    }
+    await send({ kind: "settings.set", token, port: 8765 });
+    addMessage("assistant", "Token saved. Reconnecting...");
+    await send({ kind: "connect" });
+    setStatus("ready");
+    await loadProfile();
+    return;
+  }
+
+  if (sub === "port") {
+    const port = Number(args[1]);
+    if (!port) {
+      addMessage("system", "Usage: <code>/settings port &lt;port&gt;</code>");
+      return;
+    }
+    await send({ kind: "settings.set", token: "", port });
+    addMessage("assistant", `Port set to ${port}.`);
+    return;
+  }
+
+  addMessage("system", `Unknown settings command: ${sub}.`);
+}
+
+async function cmdExit(args: string[]): Promise<void> {
+  addMessage("system", "Exiting chat mode.");
+  chatMode = false;
+}
+
+// Chat mode state
+let chatMode = false;
+
+async function handleChat(text: string): Promise<void> {
+  if (chatMode) {
+    if (text.trim() === "/exit") {
+      chatMode = false;
+      addMessage("system", "Exited chat mode.");
+      return;
+    }
+    try {
+      const result = await send({ kind: "chat.message", text });
+      addMessage("assistant", result.reply);
+    } catch (error) {
+      addMessage("system", `Chat failed: ${errorMessage(error)}`);
+    }
+    return;
+  }
+
+  try {
+    const result = await send({ kind: "chat", text });
+    addMessage("assistant", result.reply);
+  } catch (error) {
+    addMessage("system", `Chat failed: ${errorMessage(error)}`);
+  }
+}
+
+// ===== Plan rendering (same as before) =====
+
 function displayValue(proposal: Proposal): string {
   if (proposal.option_label) return proposal.option_label;
   return proposal.value;
@@ -131,16 +537,6 @@ function displayValue(proposal: Proposal): string {
 
 function fieldLabel(plan: Plan, fieldId: string): string {
   return plan.proposals.find((item) => item.field_id === fieldId)?.label || fieldId;
-}
-
-async function loadProfile(): Promise<void> {
-  try {
-    const result = await send({ kind: "profile" });
-    const profile = result.profile;
-    profileInfo.textContent = `${profile.name || "No name yet"}\n${profile.facts} facts\n${profile.path}`;
-  } catch (error) {
-    profileInfo.textContent = errorMessage(error);
-  }
 }
 
 function renderPlan(plan: Plan): void {
@@ -294,38 +690,7 @@ async function applyPlan(
   }
 }
 
-async function fillPage(): Promise<void> {
-  fillButton.disabled = true;
-  const original = fillButton.textContent;
-  fillButton.textContent = "Reading...";
-
-  try {
-    const collected = await send({ kind: "collect" });
-    const snapshot = collected.snapshot;
-    const fields = snapshot?.fields?.length ?? 0;
-    if (fields === 0) {
-      addMessage("assistant", "I did not find any form fields on this page.");
-      return;
-    }
-
-    addMessage("system", `Found ${fields} fields on ${snapshot.title || snapshot.url}.`);
-    addMessage("assistant", "Preparing values from your profile...");
-
-    const planned = await send({ kind: "plan", snapshot });
-    const plan = planned.plan as Plan;
-    if (plan.proposals.length === 0 && plan.unresolved.length === 0) {
-      addMessage("assistant", "There was nothing I could prepare for this page.");
-      return;
-    }
-    renderPlan(plan);
-  } catch (error) {
-    addMessage("system", `Could not read this page: ${errorMessage(error)}`);
-    if (String(errorMessage(error)).toLowerCase().includes("token")) openSettings();
-  } finally {
-    fillButton.disabled = false;
-    fillButton.textContent = original || "Fill this page";
-  }
-}
+// ===== Settings =====
 
 async function saveSettings(): Promise<void> {
   const token = tokenInput.value.trim();
@@ -350,13 +715,16 @@ async function saveSettings(): Promise<void> {
   }
 }
 
+// ===== Init =====
+
 byId("settings-btn").addEventListener("click", openSettings);
 byId("close-settings").addEventListener("click", closeSettings);
 byId("save-settings").addEventListener("click", () => {
   void saveSettings();
 });
+
 fillButton.addEventListener("click", () => {
-  void fillPage();
+  void cmdFill([]);
 });
 
 byId<HTMLFormElement>("composer").addEventListener("submit", (event) => {
@@ -364,16 +732,105 @@ byId<HTMLFormElement>("composer").addEventListener("submit", (event) => {
   const text = chatInput.value.trim();
   if (!text) return;
   chatInput.value = "";
-  addMessage("user", text);
-  send({ kind: "chat", text })
-    .then((result) => addMessage("assistant", result.reply))
-    .catch((error) => addMessage("system", errorMessage(error)));
+  addMessage("user", escapeHtml(text));
+  void executeCommand(text);
+});
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
+// Register commands
+registerCommand({
+  name: "help",
+  aliases: ["h", "?"],
+  description: "Show available commands",
+  usage: "",
+  handler: cmdHelp,
+});
+
+registerCommand({
+  name: "init",
+  aliases: ["i"],
+  description: "Create a new profile",
+  usage: " [--demo] [--force]",
+  handler: cmdInit,
+});
+
+registerCommand({
+  name: "fill",
+  aliases: ["f"],
+  description: "Fill the current page's form",
+  usage: " [--attachments]",
+  handler: cmdFill,
+});
+
+registerCommand({
+  name: "model",
+  aliases: ["m"],
+  description: "Manage models and runtimes",
+  usage: " list|runtimes|download|select|remove|chat",
+  handler: cmdModel,
+});
+
+registerCommand({
+  name: "doc",
+  aliases: ["d", "docs"],
+  description: "Manage document folders and read files",
+  usage: " folders|read <path>",
+  handler: cmdDoc,
+});
+
+registerCommand({
+  name: "attachments",
+  aliases: ["att", "a"],
+  description: "List files in attachments directory",
+  usage: "",
+  handler: cmdAttachments,
+});
+
+registerCommand({
+  name: "profile",
+  aliases: ["p"],
+  description: "Inspect profile",
+  usage: " show|keys|check",
+  handler: cmdProfile,
+});
+
+registerCommand({
+  name: "runtime",
+  aliases: ["r", "rt"],
+  description: "Check runtime status",
+  usage: " status|start",
+  handler: cmdRuntime,
+});
+
+registerCommand({
+  name: "settings",
+  aliases: ["s", "config"],
+  description: "Manage daemon connection settings",
+  usage: " show|token <token>|port <port>",
+  handler: cmdSettings,
+});
+
+registerCommand({
+  name: "exit",
+  aliases: ["quit", "q"],
+  description: "Exit chat mode",
+  usage: "",
+  handler: cmdExit,
 });
 
 async function init(): Promise<void> {
   addMessage(
     "assistant",
-    "Hi. I run entirely on this computer.\nOpen a form in this tab, then click Fill this page. I will show every value before I touch the page, and I never submit forms.",
+    "Hi. I'm micro pen, your local form-filling agent.<br>" +
+    "Type <code>/help</code> for commands, or just chat naturally."
   );
 
   try {
@@ -385,7 +842,7 @@ async function init(): Promise<void> {
     if (!settings.token) {
       addMessage(
         "system",
-        "First, start the daemon with 'micro-pen serve' and paste the pairing token in Settings.",
+        "First, start the daemon with <code>micro-pen serve</code> and paste the pairing token in Settings."
       );
       openSettings();
       return;
@@ -398,7 +855,7 @@ async function init(): Promise<void> {
     setStatus("offline");
     addMessage(
       "system",
-      `Not connected yet: ${errorMessage(error)}. Open Settings to fix it.`,
+      `Not connected yet: ${errorMessage(error)}. Open Settings to fix it.`
     );
   }
 }
