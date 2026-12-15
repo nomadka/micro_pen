@@ -453,10 +453,20 @@ async def _handle_message(app: FastAPI, websocket: WebSocket, message: object) -
                     runtime = runtimes[0]
                     client = create_client(runtime.kind, runtime.models[0], runtime.base_url)
                     loop = asyncio.get_event_loop()
-                    reply = await loop.run_in_executor(
-                        app.state.executor,
-                        lambda: client.chat(request.text, profile)
-                    )
+                    
+                    # Support conversation history via _messages field
+                    messages = payload.get("_messages")
+                    if messages:
+                        # Use the conversation history
+                        reply = await loop.run_in_executor(
+                            app.state.executor,
+                            lambda: client.chat_with_history(messages, profile)
+                        )
+                    else:
+                        reply = await loop.run_in_executor(
+                            app.state.executor,
+                            lambda: client.chat(request.text, profile)
+                        )
                 await websocket.send_json(envelope("chat.reply", request_id, reply=reply))
             except ModelError as e:
                 await websocket.send_json(envelope("error", request_id, error=f"Model error: {e}"))
