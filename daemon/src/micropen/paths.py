@@ -16,11 +16,41 @@ from platformdirs import user_data_dir
 APP_NAME = "micro-pen"
 
 
-def data_dir() -> Path:
-    """Return (and create) the private data directory."""
+def _find_project_root() -> Path:
+    """Find the project root by looking for .git first, then pyproject.toml upwards."""
+    current = Path(__file__).resolve().parent
+    # First pass: look for .git (strongest indicator of project root)
+    while current != current.parent:
+        if (current / ".git").exists():
+            return current
+        current = current.parent
+    # Second pass: look for pyproject.toml (fallback)
+    current = Path(__file__).resolve().parent
+    while current != current.parent:
+        if (current / "pyproject.toml").exists():
+            return current
+        current = current.parent
+    # Fallback to current working directory
+    return Path.cwd()
 
+
+def _default_data_root() -> Path:
+    """Default data root: <project_root>/profile when no env vars set."""
+    return _find_project_root() / "profile"
+
+
+def data_dir() -> Path:
+    """Return (and create) the private data directory.
+
+    Priority:
+    1. MICRO_PEN_DATA_DIR (explicit override for all data)
+    2. <project_root>/profile (default, easy to find and access)
+    """
     override = os.environ.get("MICRO_PEN_DATA_DIR")
-    raw = override if override else user_data_dir(APP_NAME, appauthor=False)
+    if override:
+        raw = override
+    else:
+        raw = str(_default_data_root())
     path = Path(raw).expanduser()
     path.mkdir(parents=True, exist_ok=True)
     _harden(path)
@@ -33,7 +63,7 @@ def profile_dir() -> Path:
     Priority:
     1. MICRO_PEN_PROFILE_DIR (explicit user profile directory)
     2. MICRO_PEN_DATA_DIR (legacy, for backward compat)
-    3. platformdirs default
+    3. <project_root>/profile (default, easy to find and access)
     """
     override = os.environ.get("MICRO_PEN_PROFILE_DIR")
     if override:

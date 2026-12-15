@@ -29,6 +29,7 @@ screenshots/
 artifacts/
 models/
 logs/
+profile/
 # Custom profile directory (if user sets MICRO_PEN_PROFILE_DIR)
 micro-pen-data/
 
