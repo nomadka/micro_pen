@@ -63,6 +63,9 @@ class Unresolved(BaseModel):
     kind: str = "text"
     reason: str
     required: bool = False  # True if field is required (HTML required attr or critical)
+    key: str | None = None  # Profile key to write when the user answers in chat
+    askable: bool = False  # True when chat can collect a missing profile value
+    options: list[str] = Field(default_factory=list)
 
 
 class FillPlan(BaseModel):
@@ -76,8 +79,10 @@ class FillPlan(BaseModel):
     # Completion stats for UI progress bar
     total_fields: int = 0
     required_fields: int = 0
+    optional_fields: int = 0
     filled_required: int = 0
     filled_optional: int = 0
+    skipped_optional: int = 0
 
 
 class VerifyResult(BaseModel):

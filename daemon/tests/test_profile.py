@@ -3,6 +3,7 @@ from datetime import date
 import pytest
 
 from micropen.profile.parser import ProfileError, load_profile
+from micropen.profile.writer import set_fact
 
 PROFILE = """---
 schema: micro-pen/profile@1
@@ -92,3 +93,37 @@ def test_reports_unknown_sensitivity(tmp_path):
     )
     profile = load_profile(path)
     assert any("unknown sensitivity" in warning for warning in profile.warnings)
+
+
+def test_set_fact_preserves_body_and_metadata(tmp_path):
+    path = tmp_path / "profile.md"
+    path.write_text(PROFILE, encoding="utf-8")
+
+    updated = set_fact(path, "identity.date_of_birth", "1991-02-03")
+    assert updated.text("identity.date_of_birth") == "1991-02-03"
+    fact = updated.fact("identity.date_of_birth")
+    assert fact.sensitivity == "high"
+    assert fact.confirm == "each_use"
+    assert fact.source == "passport.pdf"
+    text = path.read_text(encoding="utf-8")
+    assert "## About me" in text
+    assert "A short paragraph." in text
+    assert "## Answer bank" in text
+
+
+def test_set_fact_creates_custom_and_preference_values(tmp_path):
+    path = tmp_path / "profile.md"
+    path.write_text(PROFILE, encoding="utf-8")
+
+    set_fact(path, "custom.favourite_colour", "Blue")
+    updated = set_fact(path, "preferences.newsletter", True)
+    assert updated.text("custom.favourite_colour") == "Blue"
+    assert updated.value("preferences.newsletter") is True
+
+
+def test_set_fact_rejects_reserved_and_invalid_keys(tmp_path):
+    path = tmp_path / "profile.md"
+    path.write_text(PROFILE, encoding="utf-8")
+    for key in ("schema", "locale", "documents.cv", "custom..x", "custom.bad key", ""):
+        with pytest.raises(ProfileError):
+            set_fact(path, key, "x")

@@ -39,6 +39,7 @@ from .model.manager import (
 )
 from .paths import attachments_dir, audit_db_path, data_dir, profile_path
 from .profile.parser import ProfileError, load_profile
+from .profile.writer import set_fact
 from .protocol import (
     PROTOCOL_VERSION,
     PageSnapshot,
@@ -243,6 +244,25 @@ async def _handle_message(app: FastAPI, websocket: WebSocket, message: object) -
             profile = _reload_profile(app)
             await websocket.send_json(
                 envelope("profile.summary", request_id, profile=profile.summary())
+            )
+            return
+
+        if message_type == "profile.set":
+            key = str(payload.get("key", "")).strip()
+            if not key:
+                raise ValueError("Missing profile key")
+            value = payload.get("value", "")
+            if not isinstance(value, (str, int, float, bool)):
+                raise ValueError("Profile values must be text, numbers or booleans")
+            text = str(value).strip() if isinstance(value, str) else value
+            if isinstance(value, str) and not text:
+                raise ValueError("Profile value cannot be empty")
+            profile = _reload_profile(app)
+            updated = set_fact(profile.path, key, text)
+            app.state.profile = updated
+            app.state.profile_mtime = updated.mtime
+            await websocket.send_json(
+                envelope("profile.set", request_id, ok=True, profile=updated.summary())
             )
             return
 

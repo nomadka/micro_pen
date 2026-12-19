@@ -371,6 +371,15 @@ async function handle(message: Record<string, any>): Promise<Record<string, any>
       return { ok: true, profile: response.profile };
     }
 
+    case "profile.set": {
+      const daemon = await getClient();
+      const response = await daemon.request("profile.set", {
+        key: message.key,
+        value: message.value,
+      });
+      return { ok: true, profile: response.profile };
+    }
+
     case "chat": {
       const daemon = await getClient();
       const response = await daemon.request("chat", { text: String(message.text ?? "") });

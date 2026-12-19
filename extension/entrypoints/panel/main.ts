@@ -5,6 +5,7 @@ import type {
   FillPlan as Plan,
   Proposal,
   Sensitivity,
+  Unresolved,
 } from "../../lib/protocol";
 
 type Role = "user" | "assistant" | "system";
@@ -14,6 +15,17 @@ type Settings = { token: string; port: number };
 // Connection state
 let modelConnected = false;
 let userDisconnected = false;
+
+// Missing profile values asked one at a time in chat
+type Question = {
+  field_id: string;
+  label: string;
+  key: string;
+  kind: string;
+  reason: string;
+  options: string[];
+};
+let pendingQuestions: Question[] = [];
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("Missing #app");
@@ -202,6 +214,19 @@ function formatHelp(): string {
 
 async function executeCommand(input: string): Promise<void> {
   const trimmed = input.trim();
+  if (pendingQuestions.length > 0) {
+    const lowered = trimmed.toLowerCase();
+    if (lowered === "/skip" || lowered === "/cancel") {
+      await answerPendingQuestion(trimmed);
+      return;
+    }
+    if (!trimmed.startsWith("/")) {
+      await answerPendingQuestion(trimmed);
+      return;
+    }
+    clearPendingQuestions();
+  }
+
   if (!trimmed.startsWith("/")) {
     await handleChat(trimmed);
     return;
@@ -224,6 +249,106 @@ async function executeCommand(input: string): Promise<void> {
   }
 }
 
+function clearPendingQuestions(): void {
+  pendingQuestions = [];
+  chatInput.placeholder = "Type /help for commands...";
+}
+
+function startQuestions(items: Unresolved[]): void {
+  const questions = items
+    .filter(
+      (item) =>
+        item.askable &&
+        item.key &&
+        !["file", "password"].includes(item.kind) &&
+        !item.reason.toLowerCase().includes("blocked") &&
+        !item.reason.toLowerCase().includes("consent"),
+    )
+    .map((item) => ({
+      field_id: item.field_id,
+      label: item.label || item.field_id,
+      key: item.key as string,
+      kind: item.kind,
+      reason: item.reason,
+      options: item.options || [],
+    }));
+  if (questions.length === 0) return;
+  pendingQuestions = questions;
+  askNextQuestion();
+}
+
+function askNextQuestion(): void {
+  const question = pendingQuestions[0];
+  if (!question) return;
+  const options =
+    question.kind === "checkbox"
+      ? `<br><span class="muted">Answer yes or no.</span>`
+      : question.options.length
+        ? `<br><span class="muted">Options: ${escapeHtml(question.options.join(", "))}</span>`
+        : "";
+  addMessage(
+    "assistant",
+    `What should I put for <b>${escapeHtml(question.label)}</b>?${options}<br>` +
+      `<span class="muted">I will save it to your profile for future forms. ` +
+      `Type <code>/skip</code> to leave it blank or <code>/cancel</code> to stop.</span>`,
+  );
+  chatInput.placeholder = `Answer for ${question.label}...`;
+  chatInput.focus();
+}
+
+async function answerPendingQuestion(text: string): Promise<void> {
+  const trimmed = text.trim();
+  if (trimmed.toLowerCase() === "/cancel") {
+    clearPendingQuestions();
+    addMessage("system", "Stopped asking for details.");
+    return;
+  }
+
+  const question = pendingQuestions[0];
+  if (!question) return;
+
+  if (trimmed.toLowerCase() === "/skip") {
+    pendingQuestions.shift();
+    addMessage("system", `Skipped ${escapeHtml(question.label)}.`);
+    if (pendingQuestions.length > 0) {
+      askNextQuestion();
+    } else {
+      chatInput.placeholder = "Type /help for commands...";
+      addMessage("system", "Refilling the form with your updated profile...");
+      await runFill([], false);
+    }
+    return;
+  }
+
+  let value: string | boolean = trimmed;
+  if (question.kind === "checkbox") {
+    if (/^(y|yes|true|on|1)$/i.test(trimmed)) value = true;
+    else if (/^(n|no|false|off|0)$/i.test(trimmed)) value = false;
+  }
+
+  try {
+    await send({ kind: "profile.set", key: question.key, value });
+    pendingQuestions.shift();
+    addMessage(
+      "assistant",
+      `Saved <b>${escapeHtml(question.label)}</b> to your profile.`,
+    );
+    await loadProfile();
+  } catch (error) {
+    addMessage("system", `Could not save that answer: ${errorMessage(error)}`);
+    return;
+  }
+
+  if (pendingQuestions.length > 0) {
+    askNextQuestion();
+    return;
+  }
+
+  chatInput.placeholder = "Type /help for commands...";
+  addMessage("system", "Refilling the form with your updated profile...");
+  await runFill([], false);
+}
+
 // ===== Command Implementations =====
 
 async function cmdHelp(): Promise<void> {
@@ -244,6 +369,11 @@ async function cmdInit(args: string[]): Promise<void> {
 }
 
 async function cmdFill(args: string[]): Promise<void> {
+  clearPendingQuestions();
+  await runFill(args, true);
+}
+
+async function runFill(args: string[], autoPrompt: boolean): Promise<void> {
   if (!modelConnected) {
     addMessage("system", "Model disconnected. Use <code>/connect</code> to reconnect.");
     return;
@@ -256,7 +386,7 @@ async function cmdFill(args: string[]): Promise<void> {
     const collected = await send({ kind: "collect" });
     const snapshot = collected.snapshot;
     const fields = snapshot?.fields?.length ?? 0;
-    
+
     if (fields === 0) {
       addMessage("assistant", "No form fields found on this page.");
       return;
@@ -267,12 +397,18 @@ async function cmdFill(args: string[]): Promise<void> {
 
     const planned = await send({ kind: "plan", snapshot });
     const plan = planned.plan as Plan;
-    
+
     if (plan.proposals.length === 0 && plan.unresolved.length === 0) {
       addMessage("assistant", "Nothing I could prepare for this page.");
       return;
     }
     renderPlan(plan);
+    if (autoPrompt) {
+      const askable = plan.unresolved.filter(
+        (item) => item.askable && item.key && !["file", "password"].includes(item.kind),
+      );
+      if (askable.length > 0) startQuestions(askable);
+    }
   } catch (error) {
     addMessage("system", `Could not read this page: ${errorMessage(error)}`);
     if (String(errorMessage(error)).toLowerCase().includes("token")) openSettings();
@@ -825,6 +961,45 @@ function renderPlan(plan: Plan): void {
   card.append(make("div", "plan-title", `Review ${count} value${count === 1 ? "" : "s"}`));
   card.append(make("div", "plan-url", plan.title || plan.url || "This page"));
 
+  const totalRequired = Number(plan.required_fields || 0);
+  const filledRequired = Number(plan.filled_required || 0);
+  const pct = totalRequired
+    ? Math.max(0, Math.min(100, Math.round((filledRequired / totalRequired) * 100)))
+    : 100;
+  const progress = make("div", "plan-progress");
+  const progressLabel = make(
+    "div",
+    "plan-progress-label",
+    totalRequired
+      ? `Required fields: ${filledRequired}/${totalRequired} (${pct}%)`
+      : "No required fields on this page",
+  );
+  const bar = make("div", "progress-bar");
+  const fill = make("div", "progress-fill");
+  fill.style.width = `${pct}%`;
+  bar.append(fill);
+  progress.append(progressLabel, bar);
+  if (Number(plan.skipped_optional || 0) > 0) {
+    progress.append(
+      make(
+        "div",
+        "plan-progress-note",
+        `Skipped ${plan.skipped_optional} optional field${plan.skipped_optional === 1 ? "" : "s"} with no profile value`,
+      ),
+    );
+  }
+  if (totalRequired > 0 && filledRequired < totalRequired) {
+    const missing = totalRequired - filledRequired;
+    progress.append(
+      make(
+        "div",
+        "plan-warning",
+        `⚠ ${missing} required field${missing === 1 ? "" : "s"} need your input`,
+      ),
+    );
+  }
+  card.append(progress);
+
   const selected = new Set<string>();
   const apply = make("button", "primary", "Apply selected");
   const status = make("div", "plan-status");
@@ -855,6 +1030,9 @@ function renderPlan(plan: Plan): void {
           `${shortKey(proposal.key)} · ${Math.round(proposal.confidence * 100)}%`,
         ),
       );
+      if (proposal.notes && /date format/i.test(proposal.notes)) {
+        main.append(make("span", "field-note", proposal.notes));
+      }
 
       const badges = make("span", "badges");
       if (proposal.sensitivity !== "low") {
@@ -884,8 +1062,16 @@ function renderPlan(plan: Plan): void {
     );
     for (const item of plan.unresolved) {
       const row = make("div", "unresolved-row");
-      row.append(make("span", "unresolved-label", item.label || item.field_id));
+      const heading = make("span", "unresolved-label", item.label || item.field_id);
+      if (item.required) heading.append(make("span", "badge confirm", "required"));
+      row.append(heading);
       row.append(make("span", "unresolved-reason", item.reason));
+      if (item.askable && item.key) {
+        const answer = make("button", "link answer-btn", "Answer in chat") as HTMLButtonElement;
+        answer.type = "button";
+        answer.addEventListener("click", () => startQuestions([item]));
+        row.append(answer);
+      }
       details.append(row);
     }
     card.append(details);

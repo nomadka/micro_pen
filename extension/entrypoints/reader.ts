@@ -332,11 +332,15 @@ function collect(): PageSnapshot {
 
     const input = element as HTMLInputElement;
     const value =
-      element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
-        ? element.value
-        : element instanceof HTMLSelectElement
+      element instanceof HTMLInputElement && element.type === "checkbox"
+        ? element.checked
+          ? "on"
+          : "off"
+        : element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
           ? element.value
-          : element.innerText || "";
+          : element instanceof HTMLSelectElement
+            ? element.value
+            : element.innerText || "";
     const maxLength =
       element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
         ? element.maxLength > 0
@@ -449,6 +453,25 @@ async function applyOne(action: ApplyAction): Promise<ApplyResult> {
       ok: element.value === option.value,
       value: element.value,
       error: element.value === option.value ? undefined : "The dropdown did not keep the value.",
+    };
+  }
+
+  if (element instanceof HTMLInputElement && element.type === "checkbox") {
+    const normalized = action.value.trim().toLowerCase();
+    let checked: boolean;
+    if (["on", "true", "yes", "1"].includes(normalized)) checked = true;
+    else if (["off", "false", "no", "0"].includes(normalized)) checked = false;
+    else throw new Error("Checkbox value must be on or off.");
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked")?.set;
+    setter?.call(element, checked);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+    markFilled(element);
+    return {
+      field_id: action.field_id,
+      ok: element.checked === checked,
+      value: element.checked ? "on" : "off",
+      error: element.checked === checked ? undefined : "The checkbox did not keep the value.",
     };
   }
 

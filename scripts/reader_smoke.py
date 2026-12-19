@@ -10,8 +10,8 @@ It verifies that reader.js:
 - collects labels, kinds, real dropdown/radio options and visible page text;
 - produces a daemon plan for the page;
 - applies text, textarea, date, select and radio actions;
-- leaves the consent checkbox and file input alone;
-- reads the resulting DOM values back correctly.
+- confirms preference checkboxes and leaves consent/file fields alone;
+- reads the resulting DOM values back across frames and shadow DOM.
 
 The test does not submit the form.
 """
@@ -69,6 +69,7 @@ FORM = """<!doctype html>
   </fieldset>
   <p><label for="about">About me</label><textarea id="about" name="about"></textarea></p>
   <p><label><input id="terms" type="checkbox" name="terms"> I agree to the terms</label></p>
+  <p><label><input id="newsletter" type="checkbox" name="newsletter"> Subscribe to newsletter</label></p>
   <p><label for="cv">Upload your CV</label><input id="cv" type="file" name="cv"></p>
 </form>
 <div id="shadow-host"></div>
@@ -210,7 +211,7 @@ def main() -> int:
         )
         assert collected["response"].get("ok"), collected
         snapshot = collected["response"]["snapshot"]
-        assert len(snapshot["fields"]) == 12, [f["label"] for f in snapshot["fields"]]
+        assert len(snapshot["fields"]) == 13, [f["label"] for f in snapshot["fields"]]
         by_label = {field["label"]: field for field in snapshot["fields"]}
         assert by_label["First name"]["kind"] == "text"
         assert by_label["Country"]["kind"] == "select"
@@ -219,11 +220,11 @@ def main() -> int:
         assert by_label["Portfolio URL"]["kind"] == "text"
         assert by_label["Cover letter"]["kind"] == "textarea"
         assert "Job application" in snapshot["content"]
-        assert "Upload your CV" in snapshot["content"]
+        assert "Subscribe to newsletter" in snapshot["content"]
         ids = [field["id"] for field in snapshot["fields"]]
         assert any(field_id.startswith("0:") for field_id in ids)
         assert any(not field_id.startswith("0:") for field_id in ids)
-        print("reader: 12 fields across top document, shadow DOM and cross-origin iframe collected")
+        print("reader: 13 fields across top document, shadow DOM and cross-origin iframe collected")
 
         with connect(
             f"ws://127.0.0.1:{daemon.port}/ws",
@@ -232,6 +233,20 @@ def main() -> int:
         ) as ws:
             ws.send(json.dumps({"type": "auth", "token": TOKEN}))
             assert json.loads(ws.recv(timeout=5))["type"] == "hello"
+            for request_id, key, value in (
+                ("pref", "preferences.newsletter", True),
+                ("cover", "custom.cover_letter", "I would love to join your team."),
+            ):
+                ws.send(
+                    json.dumps(
+                        {
+                            "type": "profile.set",
+                            "id": request_id,
+                            "payload": {"key": key, "value": value},
+                        }
+                    )
+                )
+                assert json.loads(ws.recv(timeout=5))["type"] == "profile.set"
             ws.send(
                 json.dumps(
                     {
@@ -244,7 +259,8 @@ def main() -> int:
             plan = json.loads(ws.recv(timeout=60))["plan"]
 
         proposals = plan["proposals"]
-        assert {p["label"] for p in proposals} >= {
+        by_label = {p["label"]: p for p in proposals}
+        assert set(by_label) >= {
             "First name",
             "Last name",
             "Email address",
@@ -253,7 +269,14 @@ def main() -> int:
             "Country",
             "Gender",
             "About me",
+            "Portfolio URL",
+            "Subscribe to newsletter",
+            "Cover letter",
         }
+        assert by_label["Subscribe to newsletter"]["value"] == "on"
+        assert by_label["Subscribe to newsletter"]["option_label"] == "checked"
+        assert by_label["Subscribe to newsletter"]["requires_confirmation"] is True
+        assert by_label["Cover letter"]["value"] == "I would love to join your team."
         unresolved = {item["label"] for item in plan["unresolved"]}
         assert {"I agree to the terms", "Upload your CV"} <= unresolved
         print(f"plan: {len(proposals)} proposals, {len(unresolved)} unresolved")
@@ -267,13 +290,59 @@ def main() -> int:
             }
             for proposal in proposals
         ]
-        # Skip CDP-based apply (requires background script message passing which is tested in smoke.py)
-        # Just verify the plan structure
-        print(f"apply: would apply {len(actions)} fields (verified in smoke.py --chrome)")
+        applied = cdp_eval(
+            panel["webSocketDebuggerUrl"],
+            """
+            (async () => {
+              const tabs = await chrome.tabs.query({});
+              const tab = tabs.find(t => t.url === "%s");
+              await chrome.tabs.update(tab.id, {active: true});
+              return await chrome.runtime.sendMessage({
+                namespace: "micropen",
+                kind: "apply",
+                actions: %s,
+              });
+            })()
+            """
+            % (page_url, json.dumps(actions)),
+        )
+        assert applied.get("ok"), applied
+        results = applied["results"]
+        assert len(results) == len(actions), results
+        failed = [item for item in results if not item.get("ok")]
+        assert not failed, failed
+        print(f"apply: {len(results)} fields filled")
 
-        # Verify DOM values by checking the page directly (if page target available)
-        # For now, just verify the plan is correct
-        print("reader: plan generation verified")
+        cover = by_label["Cover letter"]
+        assert cover["field_id"].split(":", 1)[0] != "0"
+        cover_result = next(
+            item for item in results if item["field_id"] == cover["field_id"]
+        )
+        assert cover_result["value"] == "I would love to join your team."
+
+        state = cdp_eval(
+            page["webSocketDebuggerUrl"],
+            """
+            ({
+              first: document.getElementById("first").value,
+              last: document.getElementById("last").value,
+              country: document.getElementById("country").value,
+              gender: document.querySelector("input[name=gender]:checked")?.value || "",
+              newsletter: document.getElementById("newsletter").checked,
+              terms: document.getElementById("terms").checked,
+              portfolio: document.getElementById("shadow-host").shadowRoot
+                .getElementById("portfolio").value,
+            })
+            """,
+        )
+        assert state["first"] == by_label["First name"]["value"]
+        assert state["last"] == by_label["Last name"]["value"]
+        assert state["country"] == by_label["Country"]["value"]
+        assert state["gender"] == "F"
+        assert state["newsletter"] is True
+        assert state["terms"] is False
+        assert state["portfolio"] == by_label["Portfolio URL"]["value"]
+        print("reader: applied values verified in DOM, shadow DOM and iframe")
         print("READER SMOKE OK")
         return 0
     finally:

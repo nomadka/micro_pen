@@ -54,6 +54,9 @@ export type Unresolved = {
   kind: string;
   reason: string;
   required: boolean;
+  key?: string | null;
+  askable?: boolean;
+  options?: string[];
 };
 
 export type FillPlan = {
@@ -67,8 +70,10 @@ export type FillPlan = {
   // Completion stats for UI progress bar
   total_fields: number;
   required_fields: number;
+  optional_fields: number;
   filled_required: number;
   filled_optional: number;
+  skipped_optional: number;
 };
 
 export type ApplyAction = {

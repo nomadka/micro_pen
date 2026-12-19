@@ -2,15 +2,16 @@
 
 Tier 0: HTML autocomplete tokens.
 Tier 1: exact field ``name``/``id`` aliases.
-Tier 2: label synonyms from the registry.
+Tier 2: label synonyms from the registry, then saved custom answers.
 Tier 3: local model for unresolved fields (stage 2).
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Any, Literal
 
 from ..model import ModelClient, ModelError
 from ..profile.registry import (
@@ -26,7 +27,7 @@ from .choices import merged_choice_maps
 from .formatters import (
     country_candidates,
     format_country,
-    format_date,
+    format_date_info,
     is_valid_email,
 )
 
@@ -41,7 +42,7 @@ HIGH_RISK = re.compile(
     re.IGNORECASE,
 )
 CONSENT = re.compile(
-    r"\b(i agree|agree to|terms and conditions|privacy policy|consent|certify|declare|acknowledge)\b",
+    r"\b(i agree|agree to|accept the terms|terms and conditions|terms|privacy policy|privacy|consent|certify|declare|acknowledge|conditions)\b",
     re.IGNORECASE,
 )
 GENERIC_LABELS = {
@@ -58,6 +59,18 @@ GENERIC_LABELS = {
     "city",
     "code",
 }
+CRITICAL_KEYS = {
+    "identity.name.full",
+    "identity.name.given",
+    "identity.name.family",
+    "contact.email",
+}
+
+
+def _slug(value: str) -> str:
+    normalized = normalize(value or "")
+    slug = re.sub(r"\s+", "_", normalized).strip("_")[:60]
+    return slug or "field"
 
 
 class Mapper:
@@ -91,10 +104,16 @@ class Mapper:
     def plan(self, snapshot: PageSnapshot) -> FillPlan:
         proposals: list[Proposal] = []
         unresolved: list[Unresolved] = []
+        field_required: dict[str, bool] = {}
+        total_fields = 0
+        skipped_optional = 0
 
         for field in snapshot.fields:
             if field.disabled or field.read_only:
                 continue
+            total_fields += 1
+            required = bool(field.required)
+            field_required[field.id] = required
 
             refusal = self._refusal(field)
             if refusal:
@@ -104,18 +123,54 @@ class Mapper:
                         label=self._label(field),
                         kind=field.kind,
                         reason=refusal,
+                        required=required,
                     )
                 )
                 continue
 
             key, match_confidence, note = self._infer_key(field)
             if key is None:
+                if not required:
+                    skipped_optional += 1
+                    continue
+                suggested = (
+                    f"preferences.{_slug(field.label)}"
+                    if field.kind == "checkbox"
+                    else f"custom.{_slug(field.label)}"
+                )
                 unresolved.append(
                     Unresolved(
                         field_id=field.id,
                         label=self._label(field),
                         kind=field.kind,
                         reason="I could not match this field to your profile.",
+                        required=True,
+                        key=suggested,
+                        askable=True,
+                        options=[option.label for option in field.options],
+                    )
+                )
+                continue
+
+            required = required or key in CRITICAL_KEYS
+            field_required[field.id] = required
+            raw_value = self.values.get(key, "")
+
+            if not raw_value:
+                if not required:
+                    skipped_optional += 1
+                    continue
+                field_def = self.registry.get(key)
+                unresolved.append(
+                    Unresolved(
+                        field_id=field.id,
+                        label=self._label(field),
+                        kind=field.kind,
+                        reason=f"Your profile has no value for '{field_def.label if field_def else key}'.",
+                        required=True,
+                        key=key,
+                        askable=True,
+                        options=[option.label for option in field.options],
                     )
                 )
                 continue
@@ -130,20 +185,34 @@ class Mapper:
                         label=self._label(field),
                         kind=field.kind,
                         reason=reason or "No matching value in your profile.",
-                        required=field.required,
+                        required=required,
+                        key=key,
+                        askable=False,
+                        options=[option.label for option in field.options],
                     )
                 )
 
-        # Stage 2: Try model for unresolved fields
+        # Stage 2: try the model only for askable, non-refused fields.
         if self._model_client and unresolved:
-            model_proposals = self._propose_with_model(unresolved, snapshot)
-            proposals.extend(model_proposals)
+            askable = [
+                item
+                for item in unresolved
+                if item.askable and item.kind not in {"checkbox", "file", "password"}
+            ]
+            if askable:
+                model_proposals = self._propose_with_model(askable, snapshot)
+                if model_proposals:
+                    proposed_ids = {item.field_id for item in model_proposals}
+                    proposals.extend(model_proposals)
+                    unresolved = [item for item in unresolved if item.field_id not in proposed_ids]
 
-        # Calculate completion stats
-        total_fields = len(proposals) + len(unresolved)
-        required_fields = sum(1 for u in unresolved if u.required) + sum(1 for p in proposals if p.requires_confirmation)
-        filled_required = sum(1 for p in proposals if p.requires_confirmation)
-        filled_optional = sum(1 for p in proposals if not p.requires_confirmation)
+        required_fields = sum(1 for value in field_required.values() if value)
+        filled_required = sum(
+            1 for item in proposals if field_required.get(item.field_id, False)
+        )
+        filled_optional = sum(
+            1 for item in proposals if not field_required.get(item.field_id, False)
+        )
 
         return FillPlan(
             url=snapshot.url,
@@ -154,8 +223,10 @@ class Mapper:
             generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
             total_fields=total_fields,
             required_fields=required_fields,
+            optional_fields=total_fields - required_fields,
             filled_required=filled_required,
             filled_optional=filled_optional,
+            skipped_optional=skipped_optional,
         )
 
     # -- model assistance --------------------------------------------------
@@ -164,10 +235,8 @@ class Mapper:
         self, unresolved: list[Unresolved], snapshot: PageSnapshot
     ) -> list[Proposal]:
         """Call the model for unresolved fields and validate proposals."""
-        # Build field metadata for the model
         unresolved_fields = []
         for u in unresolved:
-            # Find the original field snapshot
             field_meta = next((f for f in snapshot.fields if f.id == u.field_id), None)
             if field_meta:
                 unresolved_fields.append(
@@ -180,6 +249,9 @@ class Mapper:
                         ],
                         "autocomplete": field_meta.autocomplete,
                         "sensitivity": self._sensitivity_for_field(field_meta),
+                        "max_length": field_meta.max_length,
+                        "pattern": field_meta.pattern,
+                        "placeholder": field_meta.placeholder,
                     }
                 )
 
@@ -189,14 +261,10 @@ class Mapper:
         try:
             response = self._model_client.propose(unresolved_fields, self.profile)
         except ModelError as e:
-            # Log but don't fail - fall back to deterministic only
-            import logging
             logging.getLogger(__name__).warning("Model proposal failed: %s", e)
             return []
 
-        # Validate each model proposal
-        validated = self._validate_model_proposals(response.proposals, unresolved_fields, response)
-        return validated
+        return self._validate_model_proposals(response.proposals, unresolved_fields, response)
 
     def _validate_model_proposals(
         self,
@@ -205,72 +273,42 @@ class Mapper:
         response,
     ) -> list[Proposal]:
         """Validate model proposals against field metadata and safety rules."""
-        validated = []
-
-        # Build lookup for field metadata
+        validated: list[Proposal] = []
         field_by_id = {u["field_id"]: u for u in unresolved_fields}
 
         for mp in model_proposals:
             field_meta = field_by_id.get(mp.field_id)
             if not field_meta:
                 continue
-
-            # Validate the proposal
             proposal = self._validate_single_proposal(mp, field_meta)
             if proposal:
-                # Mark as model-sourced for UI badge
                 proposal.source = f"model:{response.model_name}"
-                # Model confidence is typically lower than deterministic
                 proposal.confidence = round(min(proposal.confidence, mp.confidence), 2)
                 validated.append(proposal)
-
         return validated
 
-    def _validate_single_proposal(
-        self, mp, field_meta: dict
-    ) -> Proposal | None:
+    def _validate_single_proposal(self, mp, field_meta: dict) -> Proposal | None:
         """Validate a single model proposal."""
         field_id = mp.field_id
         value = mp.value.strip() if mp.value else ""
         confidence = mp.confidence
-
-        # Confidence threshold - reject very low confidence
         if confidence < 0.3:
             return None
 
-        # Get field definition from registry
-        field_def = None
-        for key, fact in self.profile.facts.items():
-            if field_def is None:
-                field_def = self.registry.get(key)
-        # We need to find which registry key this field corresponds to
-        # For now, use the label to infer
-
-        # Refusal checks - model must NOT bypass these
-        haystack = " ".join(
-            part for part in (field_meta.get("label"),) if part
-        ).lower()
-        if field_meta.get("kind") == "file":
-            return None
-        if field_meta.get("kind") == "password":
+        haystack = " ".join(part for part in (field_meta.get("label"),) if part).lower()
+        kind = field_meta.get("kind", "text")
+        if kind in {"file", "password"}:
             return None
         if HIGH_RISK.search(haystack):
             return None
-        if field_meta.get("kind") == "checkbox":
-            # Only payment checkboxes refused; other checkboxes can be handled
-            if self._is_payment_checkbox(haystack):
+        if kind == "checkbox":
+            if self._is_payment_checkbox(haystack) or CONSENT.search(haystack):
                 return None
-            # For non-payment checkboxes, we can propose but it's unusual
-            pass
-        if field_meta.get("kind") in {"radio", "select"} and CONSENT.search(haystack):
+        if kind in {"radio", "select"} and CONSENT.search(haystack):
             return None
 
-        # Validate based on field kind
-        kind = field_meta.get("kind", "text")
         options = field_meta.get("options", [])
-
         if kind == "select":
-            # Value must match one of the options
             valid_values = [o["value"] for o in options if o["value"]]
             if value not in valid_values:
                 return None
@@ -283,10 +321,8 @@ class Mapper:
             action = "choose_radio"
             option_label = next((o["label"] for o in options if o["value"] == value), None)
         elif kind == "date":
-            # Validate date format (YYYY-MM-DD)
             try:
-                from datetime import date
-                date.fromisoformat(value)
+                datetime.strptime(value, "%Y-%m-%d")
             except ValueError:
                 return None
             action = "set_value"
@@ -297,7 +333,6 @@ class Mapper:
             action = "set_value"
             option_label = None
         elif kind == "checkbox":
-            # Checkbox value should be "on", "off", "true", "false", "yes", "no"
             normalized = value.lower()
             if normalized in {"on", "true", "yes", "1"}:
                 value = "on"
@@ -308,23 +343,27 @@ class Mapper:
             action = "set_value"
             option_label = None
         else:
-            # Text-like input
             action = "set_value"
             option_label = None
 
-        # Max-length check
-        # We don't have max_length in field_meta, but we could add it
-        # For now, skip
+        max_length = field_meta.get("max_length")
+        if max_length and len(value) > int(max_length):
+            return None
+        pattern = str(field_meta.get("pattern") or "")
+        if pattern and action == "set_value":
+            try:
+                if not re.fullmatch(pattern, value):
+                    return None
+            except re.error:
+                return None
 
-        # Determine sensitivity and confirmation requirement
         sensitivity = field_meta.get("sensitivity", "low")
-        requires_confirmation = sensitivity == "high"
+        requires_confirmation = sensitivity == "high" or kind == "checkbox"
 
-        # Build proposal
         return Proposal(
             field_id=field_id,
             label=field_meta.get("label", field_id),
-            key="model:" + field_id,  # Model proposals don't have a registry key
+            key="model:" + field_id,
             value=value,
             action=action,
             option_label=option_label,
@@ -338,14 +377,23 @@ class Mapper:
     def _is_payment_checkbox(self, label: str) -> bool:
         """Check if a checkbox is payment-related."""
         payment_keywords = [
-            "payment", "card", "billing", "charge", "subscription",
-            "purchase", "buy", "pay", "credit", "debit", "iban"
+            "payment",
+            "card",
+            "billing",
+            "charge",
+            "subscription",
+            "purchase",
+            "buy",
+            "pay",
+            "credit",
+            "debit",
+            "iban",
+            "invoice",
         ]
         return any(kw in label for kw in payment_keywords)
 
     def _sensitivity_for_field(self, field: FieldSnapshot) -> str:
         """Get sensitivity level for a field (for model context)."""
-        # Try to infer from field label/kind
         label = (field.label or "").lower()
         if any(kw in label for kw in ["password", "ssn", "passport", "tax", "license", "card"]):
             return "high"
@@ -390,7 +438,45 @@ class Mapper:
             if match:
                 return match.key, 0.75, f"text '{candidate}'"
 
+        custom = self._custom_key(field)
+        if custom:
+            return custom, 0.9, f"saved answer '{custom}'"
+
+        if field.kind == "checkbox":
+            preference = self._preference_key(field)
+            if preference:
+                return preference, 0.9, f"preference '{preference}'"
+
         return None, 0.0, ""
+
+    def _custom_key(self, field: FieldSnapshot) -> str | None:
+        candidates = []
+        for value in (field.label, field.name, field.element_id, field.placeholder):
+            if value:
+                candidates.append(_slug(value))
+        for slug in candidates:
+            key = f"custom.{slug}"
+            if self.profile.has(key):
+                return key
+        return None
+
+    def _preference_key(self, field: FieldSnapshot) -> str | None:
+        haystack = normalize(
+            " ".join(part for part in (field.label, field.name, field.placeholder) if part)
+        )
+        if not haystack:
+            return None
+        words = set(haystack.split())
+        for key, fact in self.profile.facts.items():
+            if not key.startswith("preferences.") or fact.is_empty:
+                continue
+            leaf = normalize(key.split(".", 1)[1])
+            if not leaf:
+                continue
+            leaf_words = set(leaf.split())
+            if leaf in haystack or (leaf_words and leaf_words <= words):
+                return key
+        return None
 
     def _identifier_key(self, identifier: str) -> str | None:
         normalized = normalize_identifier(identifier)
@@ -415,6 +501,32 @@ class Mapper:
 
         sensitivity = self._sensitivity(key, fact)
         requires_confirmation = sensitivity == "high" or (fact is not None and fact.confirm == "each_use")
+
+        if field.kind == "checkbox":
+            truth = fact.as_bool() if fact is not None else None
+            if truth is None:
+                normalized = raw_value.strip().casefold()
+                if normalized in {"yes", "true", "1", "y", "on"}:
+                    truth = True
+                elif normalized in {"no", "false", "0", "n", "off"}:
+                    truth = False
+            if truth is None:
+                return None, f"Your preference '{key}' is not a yes/no value."
+            return (
+                self._proposal(
+                    field,
+                    key,
+                    "on" if truth else "off",
+                    "set_value",
+                    "checked" if truth else "unchecked",
+                    match_confidence,
+                    1.0,
+                    sensitivity,
+                    True,
+                    f"{note}; profile preference".strip("; "),
+                ),
+                None,
+            )
 
         aliases = self._aliases(key, raw_value)
 
@@ -460,11 +572,23 @@ class Mapper:
 
         # Text-like inputs.
         value = raw_value
-        if key == "identity.date_of_birth" or (field_def and field_def.type == "date"):
-            formatted = format_date(raw_value, field.kind, self.profile.locale)
-            if formatted is None:
+        date_label = ""
+        if key == "identity.date_of_birth" or (field_def and field_def.type == "date") or field.kind == "date":
+            date_info = format_date_info(
+                raw_value,
+                field.kind,
+                self.profile.locale,
+                placeholder=field.placeholder,
+                pattern=field.pattern,
+            )
+            if date_info is None:
                 return None, "The date in your profile could not be read."
-            value = formatted
+            value = date_info.value
+            date_label = (
+                f"date format {date_info.format_label} from {date_info.source}"
+            )
+            if date_info.inferred:
+                requires_confirmation = True
         elif key == "address.country" or (field_def and field_def.type == "country"):
             value = format_country(raw_value, field.label)
         elif field_def and field_def.choice_map:
@@ -475,6 +599,9 @@ class Mapper:
 
         if field.max_length and len(value) > field.max_length:
             return None, f"The value is longer than this field allows ({field.max_length} characters)."
+
+        if date_label:
+            note = f"{note}; {date_label}" if note else date_label
 
         return (
             self._proposal(
@@ -530,7 +657,11 @@ class Mapper:
         if HIGH_RISK.search(haystack) or field.kind == "password":
             return "Blocked for safety. micro pen never fills passwords or payment details."
         if field.kind == "checkbox":
-            return "Checkboxes always need your decision."
+            if self._is_payment_checkbox(haystack.casefold()):
+                return "Blocked for safety. micro pen never fills payment checkboxes."
+            if CONSENT.search(haystack):
+                return "Consent must be given by you, not by the agent."
+            return None
         if field.kind in {"radio", "select"} and CONSENT.search(haystack):
             return "Consent must be given by you, not by the agent."
         return None

@@ -168,3 +168,60 @@ def test_websocket_rejects_bad_host(client):
         ) as ws:
             ws.send_json({"type": "auth", "token": TOKEN})
             ws.receive_json()
+
+
+def test_profile_set_saves_answer_for_replan(client):
+    with client.websocket_connect(
+        "/ws", headers={"origin": "chrome-extension://abcdefghijklmnop"}
+    ) as ws:
+        auth(ws)
+        ws.send_json(
+            {
+                "type": "profile.set",
+                "id": "set-1",
+                "payload": {"key": "custom.favourite_colour", "value": "Blue"},
+            }
+        )
+        saved = ws.receive_json()
+        assert saved["type"] == "profile.set"
+        assert saved["ok"] is True
+        assert saved["id"] == "set-1"
+
+        ws.send_json(
+            {
+                "type": "plan.request",
+                "id": "plan-2",
+                "payload": {
+                    "snapshot": {
+                        "url": "https://example.com/apply",
+                        "title": "Apply",
+                        "fields": [
+                            {
+                                "id": "colour",
+                                "label": "Favourite colour",
+                                "required": True,
+                            }
+                        ],
+                    }
+                },
+            }
+        )
+        plan = ws.receive_json()["plan"]
+        assert len(plan["proposals"]) == 1
+        assert plan["proposals"][0]["value"] == "Blue"
+        assert plan["proposals"][0]["key"] == "custom.favourite_colour"
+
+        ws.send_json(
+            {
+                "type": "profile.set",
+                "id": "set-2",
+                "payload": {"key": "schema", "value": "bad"},
+            }
+        )
+        error = ws.receive_json()
+        assert error["type"] == "error"
+        assert error["id"] == "set-2"
+
+        # The socket stays usable after a rejected write.
+        ws.send_json({"type": "ping", "id": "ping-1"})
+        assert ws.receive_json()["type"] == "pong"

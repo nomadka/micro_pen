@@ -4,6 +4,7 @@ import pytest
 
 from micropen.fill.mapper import Mapper
 from micropen.profile.parser import load_profile
+from micropen.profile.writer import set_fact
 from micropen.protocol import FieldSnapshot, Option, PageSnapshot
 
 PROFILE = """---
@@ -159,8 +160,15 @@ def test_consent_file_and_unknown_are_left_to_human(profile):
             field("card", "Card number"),
         ],
     )
-    unresolved = unresolved_ids(plan)
-    assert {"terms", "cv", "colour", "card"} <= unresolved
+    items = {item.field_id: item for item in plan.unresolved}
+    # Refused / unsafe fields stay unresolved and are never asked in chat.
+    assert {"terms", "cv", "card"} <= set(items)
+    assert all(not items[key].askable for key in ("terms", "cv", "card"))
+    assert "Consent" in items["terms"].reason
+    assert "safety" in items["card"].reason
+    # Optional unmatched fields are skipped without prompting (D-025).
+    assert plan.skipped_optional == 1
+    assert "colour" not in items
 
 
 def test_long_value_is_not_truncated(profile):
@@ -186,3 +194,104 @@ def test_sex_maps_to_sex_at_birth_when_known(tmp_path):
 def test_about_me_comes_from_markdown(profile):
     plan = plan_for(profile, [field("about", "About me", kind="textarea")])
     assert by_field(plan)["about"].value == "Data analyst."
+
+
+def test_missing_required_field_is_askable_and_saved_answer_refills(profile):
+    plan = plan_for(
+        profile,
+        [field("colour", "Favourite colour", required=True)],
+    )
+    item = plan.unresolved[0]
+    assert item.askable is True
+    assert item.key == "custom.favourite_colour"
+    assert item.required is True
+
+    set_fact(profile.path, item.key, "Blue")
+    updated = load_profile(profile.path)
+    replanned = plan_for(
+        updated,
+        [field("colour", "Favourite colour", required=True)],
+    )
+    proposal = by_field(replanned)["colour"]
+    assert proposal.value == "Blue"
+    assert proposal.key == "custom.favourite_colour"
+    assert replanned.unresolved == []
+
+
+def test_checkbox_preferences_and_refusals(profile):
+    plan = plan_for(
+        profile,
+        [
+            field("news", "Subscribe to newsletter", kind="checkbox", required=True),
+            field("pay", "I agree to payment terms", kind="checkbox"),
+            field("terms", "I agree to the terms", kind="checkbox"),
+        ],
+    )
+    items = {item.field_id: item for item in plan.unresolved}
+    assert items["news"].askable is True
+    assert items["news"].key == "preferences.subscribe_to_newsletter"
+    assert not items["pay"].askable
+    assert "payment" in items["pay"].reason.lower()
+    assert not items["terms"].askable
+    assert "Consent" in items["terms"].reason
+
+    set_fact(profile.path, "preferences.subscribe_to_newsletter", True)
+    updated = load_profile(profile.path)
+    replanned = plan_for(
+        updated,
+        [field("news", "Subscribe to newsletter", kind="checkbox", required=True)],
+    )
+    proposal = by_field(replanned)["news"]
+    assert proposal.value == "on"
+    assert proposal.option_label == "checked"
+    assert proposal.action == "set_value"
+    assert proposal.requires_confirmation is True
+
+    set_fact(profile.path, "preferences.subscribe_to_newsletter", False)
+    updated = load_profile(profile.path)
+    replanned = plan_for(
+        updated,
+        [field("news", "Subscribe to newsletter", kind="checkbox", required=True)],
+    )
+    proposal = by_field(replanned)["news"]
+    assert proposal.value == "off"
+    assert proposal.option_label == "unchecked"
+
+
+def test_completion_stats_track_required_and_skipped_optional(profile):
+    plan = plan_for(
+        profile,
+        [
+            field("given", "First name", required=True),
+            field("email", "Email address", kind="email", required=True),
+            field("colour", "Favourite colour", required=True),
+            field("nickname", "Favourite nickname"),
+            field("phone", "Mobile number"),
+        ],
+    )
+    assert plan.total_fields == 5
+    assert plan.required_fields == 3
+    assert plan.optional_fields == 2
+    assert plan.filled_required == 2
+    assert plan.filled_optional == 1
+    assert plan.skipped_optional == 1
+    assert [item.field_id for item in plan.unresolved] == ["colour"]
+
+
+def test_date_placeholder_inference_requires_confirmation(profile):
+    plan = plan_for(
+        profile,
+        [
+            field(
+                "dob",
+                "Date of birth",
+                placeholder="MM/DD/YYYY",
+                required=True,
+            )
+        ],
+    )
+    proposal = by_field(plan)["dob"]
+    assert proposal.value == "04/12/1990"
+    assert proposal.requires_confirmation is True
+    assert "MM/DD/YYYY" in (proposal.notes or "")
+    assert "placeholder" in (proposal.notes or "")
