@@ -21,6 +21,7 @@ from __future__ import annotations
 import functools
 import http.server
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -70,6 +71,20 @@ FORM = """<!doctype html>
   <p><label><input id="terms" type="checkbox" name="terms"> I agree to the terms</label></p>
   <p><label for="cv">Upload your CV</label><input id="cv" type="file" name="cv"></p>
 </form>
+<div id="shadow-host"></div>
+<iframe id="app-frame" src="FRAME_URL" title="Embedded application"></iframe>
+<script>
+  const host = document.getElementById("shadow-host");
+  const root = host.attachShadow({ mode: "open" });
+  root.innerHTML = '<label for="portfolio">Portfolio URL</label><input id="portfolio" name="portfolio">';
+</script>
+</body></html>
+"""
+
+FRAME = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Embedded section</title></head>
+<body>
+  <p><label for="cover">Cover letter</label><textarea id="cover" name="cover"></textarea></p>
 </body></html>
 """
 
@@ -86,6 +101,10 @@ def main() -> int:
     if not CHROME_BUILD.is_dir():
         raise RuntimeError(f"Missing Chrome build: {CHROME_BUILD}. Run npm run build.")
 
+    # Repeatable: never call a developer's live local model from this smoke test.
+    os.environ["MICRO_PEN_OLLAMA_URL"] = "http://127.0.0.1:9"
+    os.environ["MICRO_PEN_LM_STUDIO_URL"] = "http://127.0.0.1:9"
+    os.environ["MICRO_PEN_LLAMA_CPP_URL"] = "http://127.0.0.1:9"
     daemon = Daemon()
     daemon.start()
     server = None
@@ -95,12 +114,14 @@ def main() -> int:
     site = None
     try:
         site = Path(tempfile.mkdtemp(prefix="micro-pen-reader-site-"))
-        (site / "form.html").write_text(FORM, encoding="utf-8")
+        (site / "frame.html").write_text(FRAME, encoding="utf-8")
         handler = functools.partial(QuietHandler, directory=str(site))
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         site_port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
         page_url = f"http://127.0.0.1:{site_port}/form.html"
+        frame_url = f"http://localhost:{site_port}/frame.html"
+        (site / "form.html").write_text(FORM.replace("FRAME_URL", frame_url), encoding="utf-8")
 
         manifest = json.loads((CHROME_BUILD / "manifest.json").read_text(encoding="utf-8"))
         assert {"http://*/*", "https://*/*"} <= set(manifest.get("host_permissions", []))
@@ -159,29 +180,50 @@ def main() -> int:
         )
         time.sleep(0.5)
 
+        extension_id = worker["url"].split("/")[2]
+        panel = wait_for(
+            lambda: http_json(
+                f"http://127.0.0.1:{debug_port}/json/new?chrome-extension://{extension_id}/panel.html",
+                "PUT",
+            ),
+            10,
+            "panel target",
+        )
+        wait_for(
+            lambda: cdp_eval(panel["webSocketDebuggerUrl"], "document.readyState")
+            == "complete",
+            10,
+            "panel load",
+        )
+        time.sleep(1.0)
         collected = cdp_eval(
-            worker["webSocketDebuggerUrl"],
+            panel["webSocketDebuggerUrl"],
             f"""
             (async () => {{
               const tabs = await chrome.tabs.query({{}});
               const tab = tabs.find(t => t.url === "{page_url}");
-              await chrome.scripting.executeScript({{target: {{tabId: tab.id}}, files: ["reader.js"]}});
-              const response = await chrome.tabs.sendMessage(tab.id, {{namespace: "micropen", kind: "collect"}});
+              await chrome.tabs.update(tab.id, {{active: true}});
+              const response = await chrome.runtime.sendMessage({{namespace: "micropen", kind: "collect"}});
               return {{tabId: tab.id, response}};
             }})()
             """,
         )
+        assert collected["response"].get("ok"), collected
         snapshot = collected["response"]["snapshot"]
-        tab_id = collected["tabId"]
-        assert len(snapshot["fields"]) == 10, len(snapshot["fields"])
+        assert len(snapshot["fields"]) == 12, [f["label"] for f in snapshot["fields"]]
         by_label = {field["label"]: field for field in snapshot["fields"]}
         assert by_label["First name"]["kind"] == "text"
         assert by_label["Country"]["kind"] == "select"
         assert by_label["Gender"]["kind"] == "radio"
         assert len(by_label["Gender"]["options"]) == 2
+        assert by_label["Portfolio URL"]["kind"] == "text"
+        assert by_label["Cover letter"]["kind"] == "textarea"
         assert "Job application" in snapshot["content"]
         assert "Upload your CV" in snapshot["content"]
-        print("reader: 10 fields, options and page text collected")
+        ids = [field["id"] for field in snapshot["fields"]]
+        assert any(field_id.startswith("0:") for field_id in ids)
+        assert any(not field_id.startswith("0:") for field_id in ids)
+        print("reader: 12 fields across top document, shadow DOM and cross-origin iframe collected")
 
         with connect(
             f"ws://127.0.0.1:{daemon.port}/ws",

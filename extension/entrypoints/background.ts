@@ -193,27 +193,149 @@ function assertWebPage(url: string | undefined): void {
   }
 }
 
-async function ensureContent(tabId: number): Promise<void> {
-  try {
-    const response = await browser.tabs.sendMessage(tabId, { namespace: NAMESPACE, kind: "ping" });
-    if (response?.ok) return;
-  } catch {
-    // Not injected yet.
+function parseFrameFieldId(fieldId: string): { frameId: number; localId: string } {
+  const separator = fieldId.indexOf(":");
+  if (separator > 0) {
+    const frameId = Number(fieldId.slice(0, separator));
+    if (Number.isInteger(frameId) && frameId >= 0) {
+      return { frameId, localId: fieldId.slice(separator + 1) };
+    }
   }
-  await browser.scripting.executeScript({
-    target: { tabId },
-    files: [CONTENT_FILE as any],
-  });
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  return { frameId: 0, localId: fieldId };
 }
 
-async function sendToTab(tabId: number, message: Record<string, unknown>): Promise<any> {
-  await ensureContent(tabId);
-  const response = await browser.tabs.sendMessage(tabId, { namespace: NAMESPACE, ...message });
+async function injectReader(tabId: number): Promise<number[]> {
+  let results: Array<{ frameId?: number }> = [];
+  try {
+    results = (await browser.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      files: [CONTENT_FILE as any],
+    })) as Array<{ frameId?: number }>;
+  } catch {
+    results = (await browser.scripting.executeScript({
+      target: { tabId },
+      files: [CONTENT_FILE as any],
+    })) as Array<{ frameId?: number }>;
+  }
+  const frameIds = new Set<number>();
+  for (const result of results || []) {
+    if (typeof result?.frameId === "number") frameIds.add(result.frameId);
+  }
+  if (frameIds.size === 0) frameIds.add(0);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  return Array.from(frameIds);
+}
+
+async function sendToFrame(
+  tabId: number,
+  frameId: number,
+  message: Record<string, unknown>,
+): Promise<any> {
+  const response = await browser.tabs.sendMessage(
+    tabId,
+    { namespace: NAMESPACE, ...message },
+    { frameId },
+  );
   if (!response?.ok) {
     throw new Error(String(response?.error || "The page did not respond."));
   }
   return response;
+}
+
+type FrameSnapshot = { frameId: number; snapshot: any };
+
+async function collectAllFrames(tabId: number): Promise<FrameSnapshot[]> {
+  const frameIds = await injectReader(tabId);
+  const collected = await Promise.all(
+    frameIds.map(async (frameId): Promise<FrameSnapshot | null> => {
+      try {
+        const response = await browser.tabs.sendMessage(
+          tabId,
+          { namespace: NAMESPACE, kind: "collect" },
+          { frameId },
+        );
+        if (response?.ok && response.snapshot) {
+          return { frameId, snapshot: response.snapshot };
+        }
+      } catch {
+        // Some frames (sandboxed or restricted) cannot be read.
+      }
+      return null;
+    }),
+  );
+  return collected.filter((item): item is FrameSnapshot => item !== null);
+}
+
+function mergeSnapshots(frames: FrameSnapshot[]): any {
+  const top = frames.find((item) => item.frameId === 0) ?? frames[0];
+  const ordered = [top, ...frames.filter((item) => item !== top)];
+  const contentParts: string[] = [];
+  for (const item of ordered) {
+    const text = String(item?.snapshot?.content || "").trim();
+    if (text && !contentParts.includes(text)) contentParts.push(text);
+  }
+  return {
+    url: top?.snapshot?.url || "",
+    title: top?.snapshot?.title || "",
+    content: contentParts.join("\n").slice(0, 2000),
+    fields: frames.flatMap((item) =>
+      (item.snapshot?.fields || []).map((field: any) => ({
+        ...field,
+        id: `${item.frameId}:${field.id}`,
+      })),
+    ),
+  };
+}
+
+async function applyAllFrames(
+  tabId: number,
+  actions: Array<Record<string, any>>,
+): Promise<any[]> {
+  await injectReader(tabId);
+  const groups = new Map<
+    number,
+    Array<{ originalId: string; action: Record<string, any> }>
+  >();
+  for (const action of actions) {
+    const originalId = String(action.field_id ?? "");
+    const { frameId, localId } = parseFrameFieldId(originalId);
+    const group = groups.get(frameId) ?? [];
+    group.push({ originalId, action: { ...action, field_id: localId } });
+    groups.set(frameId, group);
+  }
+
+  const results: any[] = [];
+  for (const [frameId, items] of groups) {
+    try {
+      const response = await browser.tabs.sendMessage(
+        tabId,
+        {
+          namespace: NAMESPACE,
+          kind: "apply",
+          actions: items.map((item) => item.action),
+        },
+        { frameId },
+      );
+      if (!response?.ok) {
+        throw new Error(String(response?.error || "The page did not respond."));
+      }
+      const raw = Array.isArray(response.results) ? response.results : [];
+      items.forEach((item, index) => {
+        const result = raw[index] || { ok: false, value: "", error: "No result from page." };
+        results.push({ ...result, field_id: item.originalId });
+      });
+    } catch (error) {
+      for (const item of items) {
+        results.push({
+          field_id: item.originalId,
+          ok: false,
+          value: "",
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+  return results;
 }
 
 async function handle(message: Record<string, any>): Promise<Record<string, any>> {
@@ -258,8 +380,9 @@ async function handle(message: Record<string, any>): Promise<Record<string, any>
     case "collect": {
       const tab = await getActiveTab();
       assertWebPage(tab.url);
-      const response = await sendToTab(tab.id as number, { kind: "collect" });
-      return { ok: true, snapshot: response.snapshot };
+      const frames = await collectAllFrames(tab.id as number);
+      if (frames.length === 0) throw new Error("Could not read this page.");
+      return { ok: true, snapshot: mergeSnapshots(frames) };
     }
 
     case "plan": {
@@ -267,7 +390,7 @@ async function handle(message: Record<string, any>): Promise<Record<string, any>
       const response = await daemon.request(
         "plan.request",
         { snapshot: message.snapshot },
-        45000,
+        180000,
       );
       return { ok: true, plan: response.plan };
     }
@@ -276,17 +399,14 @@ async function handle(message: Record<string, any>): Promise<Record<string, any>
       const daemon = await getClient();
       const tab = await getActiveTab();
       assertWebPage(tab.url);
-      const response = await sendToTab(tab.id as number, {
-        kind: "apply",
-        actions: message.actions ?? [],
-      });
+      const results = await applyAllFrames(tab.id as number, message.actions ?? []);
       if (message.sessionId) {
         await daemon.request("actions.verified", {
           session_id: message.sessionId,
-          results: response.results,
+          results,
         });
       }
-      return { ok: true, results: response.results };
+      return { ok: true, results };
     }
 
     case "screenshot": {

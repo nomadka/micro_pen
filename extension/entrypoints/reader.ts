@@ -37,6 +37,49 @@ function textOf(node: Node | null | undefined): string {
   return clean(node?.textContent);
 }
 
+function collectRoots(root: Document | ShadowRoot = document): Array<Document | ShadowRoot> {
+  const roots: Array<Document | ShadowRoot> = [];
+  const visit = (current: Document | ShadowRoot): void => {
+    roots.push(current);
+    for (const element of Array.from(current.querySelectorAll<HTMLElement>("*"))) {
+      if (element.shadowRoot) visit(element.shadowRoot);
+    }
+  };
+  visit(root);
+  return roots;
+}
+
+function queryAllDeep<T extends Element = HTMLElement>(
+  selector: string,
+  root: Document | ShadowRoot = document,
+): T[] {
+  const found: T[] = [];
+  for (const current of collectRoots(root)) {
+    found.push(...Array.from(current.querySelectorAll<T>(selector)));
+  }
+  return found;
+}
+
+function queryFirstDeep<T extends Element = HTMLElement>(
+  selector: string,
+  root: Document | ShadowRoot = document,
+): T | null {
+  for (const current of collectRoots(root)) {
+    const found = current.querySelector<T>(selector);
+    if (found) return found;
+  }
+  return null;
+}
+
+function resolveId(element: HTMLElement, id: string): HTMLElement | null {
+  const root = element.getRootNode();
+  if (root instanceof ShadowRoot) {
+    const found = root.querySelector<HTMLElement>(`[id="${escapeAttribute(id)}"]`);
+    if (found) return found;
+  }
+  return document.getElementById(id);
+}
+
 function isVisible(element: HTMLElement): boolean {
   if (!element.isConnected) return false;
   const style = window.getComputedStyle(element);
@@ -71,7 +114,7 @@ function labelFor(element: HTMLElement): string {
   if (labelledBy) {
     const text = labelledBy
       .split(/\s+/)
-      .map((id) => document.getElementById(id)?.textContent ?? "")
+      .map((id) => resolveId(element, id)?.textContent ?? "")
       .join(" ");
     if (text.trim()) return clean(text);
   }
@@ -89,7 +132,9 @@ function labelFor(element: HTMLElement): string {
   }
 
   if (element.id) {
-    const label = Array.from(document.querySelectorAll<HTMLLabelElement>("label[for]")).find(
+    const root = element.getRootNode();
+    const scope: Document | ShadowRoot = root instanceof ShadowRoot ? root : document;
+    const label = Array.from(scope.querySelectorAll<HTMLLabelElement>("label[for]")).find(
       (item) => item.htmlFor === element.id,
     );
     if (label) {
@@ -144,7 +189,7 @@ function groupLabel(first: HTMLInputElement): string {
     if (labelledBy) {
       const text = labelledBy
         .split(/\s+/)
-        .map((id) => document.getElementById(id)?.textContent ?? "")
+        .map((id) => resolveId(group, id)?.textContent ?? "")
         .join(" ");
       if (text.trim()) return clean(text);
     }
@@ -182,14 +227,14 @@ function kindOf(element: HTMLElement): string | null {
 }
 
 function collect(): PageSnapshot {
-  const elements = Array.from(
-    document.querySelectorAll<HTMLElement>(
-      "input, select, textarea, [contenteditable='true']",
-    ),
+  const elements = queryAllDeep<HTMLElement>(
+    "input, select, textarea, [contenteditable]:not([contenteditable='false'])",
   );
-  const allRadios = Array.from(document.querySelectorAll<HTMLInputElement>("input[type='radio']"));
+  const allRadios = queryAllDeep<HTMLInputElement>("input[type='radio']");
   const formIds = new WeakMap<HTMLFormElement, number>();
+  const rootIds = new WeakMap<object, number>();
   let formCounter = 0;
+  let rootCounter = 0;
   let counter = 0;
   const fields: FieldSnapshot[] = [];
   const seenRadioGroups = new Set<string>();
@@ -208,6 +253,15 @@ function collect(): PageSnapshot {
     return `form${formIds.get(form)}`;
   };
 
+  const rootKey = (element: Element): string => {
+    const root = element.getRootNode();
+    if (!rootIds.has(root)) {
+      rootCounter += 1;
+      rootIds.set(root, rootCounter);
+    }
+    return `root${rootIds.get(root)}`;
+  };
+
   for (const element of elements) {
     if (element.closest("[data-micropen-ignore]")) continue;
     const kind = kindOf(element);
@@ -215,12 +269,16 @@ function collect(): PageSnapshot {
     if (!isUsable(element)) continue;
 
     if (element instanceof HTMLInputElement && element.type === "radio") {
-      const groupId = `${formKey(element.form)}::${element.name || element.id || "unnamed"}`;
+      const elementRoot = element.getRootNode();
+      const groupId = `${rootKey(element)}::${formKey(element.form)}::${element.name || element.id || "unnamed"}`;
       if (seenRadioGroups.has(groupId)) continue;
       seenRadioGroups.add(groupId);
 
       const radios = allRadios.filter(
-        (radio) => radio.form === element.form && radio.name === element.name,
+        (radio) =>
+          radio.form === element.form &&
+          radio.name === element.name &&
+          radio.getRootNode() === elementRoot,
       );
       if (radios.length === 0) continue;
 
@@ -346,10 +404,8 @@ async function apply(actions: ApplyAction[]): Promise<ApplyResult[]> {
 
 async function applyOne(action: ApplyAction): Promise<ApplyResult> {
   if (action.kind === "choose_radio") {
-    const radios = Array.from(
-      document.querySelectorAll<HTMLInputElement>(
-        `input[type="radio"][${GROUP_ATTR}="${escapeAttribute(action.field_id)}"]`,
-      ),
+    const radios = queryAllDeep<HTMLInputElement>(
+      `input[type="radio"][${GROUP_ATTR}="${escapeAttribute(action.field_id)}"]`,
     );
     const target =
       radios.find((radio) => radio.getAttribute(VALUE_ATTR) === action.value) ??
@@ -371,7 +427,7 @@ async function applyOne(action: ApplyAction): Promise<ApplyResult> {
     };
   }
 
-  const element = document.querySelector<HTMLElement>(
+  const element = queryFirstDeep<HTMLElement>(
     `[${ID_ATTR}="${escapeAttribute(action.field_id)}"]`,
   );
   if (!element) throw new Error("Field not found on the page. Re-read the form and try again.");
