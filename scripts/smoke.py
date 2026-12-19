@@ -293,6 +293,10 @@ def chrome_smoke(daemon: Daemon) -> None:
 
         worker = wait_for(extension_worker, 20, "micro pen service worker")
         extension_id = worker["url"].split("/")[2]
+        cdp_eval(
+            worker["webSocketDebuggerUrl"],
+            f"chrome.storage.local.set({{token: '', port: {daemon.port}}})",
+        )
         panel_url = f"chrome-extension://{extension_id}/panel.html"
         panel = wait_for(
             lambda: http_json(f"http://127.0.0.1:{debug_port}/json/new?{panel_url}", "PUT"),
@@ -305,7 +309,66 @@ def chrome_smoke(daemon: Daemon) -> None:
             10,
             "panel load",
         )
-        time.sleep(0.5)
+        panel_ui = wait_for(
+            lambda: (
+                state
+                if (
+                    state := cdp_eval(
+                        panel["webSocketDebuggerUrl"],
+                        """
+                        (() => ({
+                          hasSettingsButton: !!document.getElementById('settings-btn'),
+                          settingsVisible: !document.getElementById('settings').classList.contains('hidden'),
+                          hasTokenInput: !!document.getElementById('token'),
+                          messageCount: document.querySelectorAll('#messages .msg').length,
+                        }))()
+                        """,
+                    )
+                )["messageCount"] >= 1
+                else None
+            ),
+            10,
+            "panel init",
+        )
+        assert panel_ui["hasSettingsButton"], panel_ui
+        assert panel_ui["settingsVisible"], panel_ui
+        assert panel_ui["hasTokenInput"], panel_ui
+
+        saved = cdp_eval(
+            panel["webSocketDebuggerUrl"],
+            f"""
+            (async () => {{
+              document.getElementById('token').value = "{TOKEN}";
+              document.getElementById('save-settings').click();
+              const deadline = Date.now() + 15000;
+              while (Date.now() < deadline) {{
+                const hidden = document.getElementById('settings').classList.contains('hidden');
+                if (hidden && document.getElementById('status').dataset.status === 'ready') return {{ok: true}};
+                await new Promise((resolve) => setTimeout(resolve, 100));
+              }}
+              return {{
+                ok: false,
+                status: document.getElementById('status').dataset.status,
+                settingsStatus: document.getElementById('settings-status').textContent,
+              }};
+            }})()
+            """,
+        )
+        assert saved["ok"], saved
+        toggled = cdp_eval(
+            panel["webSocketDebuggerUrl"],
+            """
+            (() => {
+              document.getElementById('settings-btn').click();
+              const opened = !document.getElementById('settings').classList.contains('hidden');
+              document.getElementById('close-settings').click();
+              const closed = document.getElementById('settings').classList.contains('hidden');
+              return { opened, closed };
+            })()
+            """,
+        )
+        assert toggled["opened"] and toggled["closed"], toggled
+        print("chrome extension: settings button, token save and reconnect ok")
 
         expression = f"""
         (async () => {{

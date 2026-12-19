@@ -314,6 +314,15 @@ async function handle(message: Record<string, any>): Promise<Record<string, any>
       return { ok: true, runtimes: response.runtimes, current: response.current };
     }
 
+    case "runtime.list": {
+      const daemon = await getClient();
+      const response = await daemon.request("runtime.list", {
+        include_cloud: message.include_cloud ?? false,
+        cloud_url: message.cloud_url ?? null,
+      });
+      return { ok: true, runtimes: response.runtimes, current: response.current };
+    }
+
     case "model.list": {
       const daemon = await getClient();
       const response = await daemon.request("model.list");
@@ -355,7 +364,15 @@ async function handle(message: Record<string, any>): Promise<Record<string, any>
 
     case "chat.message": {
       const daemon = await getClient();
-      const response = await daemon.request("chat.message", { text: String(message.text ?? ""), profile_summary: message.profileSummary ?? null });
+      const response = await daemon.request(
+        "chat.message",
+        {
+          text: String(message.text ?? ""),
+          profile_summary: message.profileSummary ?? null,
+          _messages: message._messages ?? null,
+        },
+        180000,
+      );
       return { ok: true, reply: response.reply };
     }
 

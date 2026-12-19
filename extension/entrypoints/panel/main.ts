@@ -25,6 +25,7 @@ app.innerHTML = `
       <div class="top-right">
         <span id="status" class="status" data-status="idle" title="Not connected">●</span>
         <span id="model-status" class="model-status" data-connected="false" title="Model disconnected">○</span>
+        <button id="settings-btn" class="ghost" type="button" title="Connection settings">⚙ Settings</button>
       </div>
     </header>
     <main id="messages" class="messages"></main>
@@ -96,7 +97,6 @@ const settingsOverlay = byId<HTMLDivElement>("settings");
 const settingsStatus = byId<HTMLDivElement>("settings-status");
 const profileInfo = byId<HTMLDivElement>("profile-info");
 const chatInput = byId<HTMLInputElement>("chat-input");
-const fillButton = byId<HTMLButtonElement>("fill-btn");
 const disconnectOverlay = byId<HTMLDivElement>("disconnect-overlay");
 const confirmDisconnectBtn = byId<HTMLButtonElement>("confirm-disconnect");
 const cancelDisconnectBtn = byId<HTMLButtonElement>("cancel-disconnect");
@@ -221,11 +221,12 @@ async function cmdInit(args: string[]): Promise<void> {
 }
 
 async function cmdFill(args: string[]): Promise<void> {
+  if (!modelConnected) {
+    addMessage("system", "Model disconnected. Use <code>/connect</code> to reconnect.");
+    return;
+  }
   const useAttachments = args.includes("--attachments") || args.includes("-a");
-  
-  fillButton.disabled = true;
-  const original = fillButton.textContent;
-  fillButton.textContent = "Reading...";
+  void useAttachments;
 
   try {
     addMessage("system", "Collecting form fields...");
@@ -252,9 +253,6 @@ async function cmdFill(args: string[]): Promise<void> {
   } catch (error) {
     addMessage("system", `Could not read this page: ${errorMessage(error)}`);
     if (String(errorMessage(error)).toLowerCase().includes("token")) openSettings();
-  } finally {
-    fillButton.disabled = false;
-    fillButton.textContent = original || "Fill this page";
   }
 }
 
@@ -496,7 +494,8 @@ async function cmdSettings(args: string[]): Promise<void> {
       addMessage("system", "Usage: <code>/settings port &lt;port&gt;</code>");
       return;
     }
-    await send({ kind: "settings.set", token: "", port });
+    const current = await send({ kind: "settings.get" });
+    await send({ kind: "settings.set", token: current.settings?.token || "", port });
     addMessage("assistant", `Port set to ${port}.`);
     return;
   }
@@ -616,9 +615,11 @@ async function cmdConnect(args: string[]): Promise<void> {
   
   addMessage("system", "Connecting to model...");
   try {
-    const result = await send({ kind: "model.chat" });
+    const result = await send({ kind: "runtime.list" });
+    const runtime = result.runtimes?.[0];
+    if (!runtime) throw new Error("No local runtime found.");
     modelConnected = true;
-    addMessage("assistant", `Connected to ${result.model} on ${result.device}.`);
+    addMessage("assistant", `Connected to ${runtime.name || runtime.kind} on ${runtime.device || "unknown"}.`);
     updateModelStatus();
   } catch (error) {
     addMessage("system", `Connection failed: ${errorMessage(error)}`);
@@ -630,12 +631,7 @@ async function confirmDisconnect(): Promise<void> {
   modelConnected = false;
   chatMode = false;
   updateModelStatus();
-  // Disable fill button and form interactions
-  fillButton.disabled = true;
-  fillButton.textContent = "Fill this page (disconnected)";
-  fillButton.title = "Connect to model first";
-  chatInput.disabled = true;
-  chatInput.placeholder = "Connect to model first (/connect)";
+  chatInput.placeholder = "Type /connect to reconnect or /help for commands...";
   addMessage("system", "Disconnected from model. Form filling and chat disabled.");
 }
 
@@ -761,6 +757,10 @@ async function applyPlan(
   status: HTMLDivElement,
   selected: Set<string>,
 ): Promise<void> {
+  if (!modelConnected) {
+    status.textContent = "Model disconnected. Use /connect first.";
+    return;
+  }
   const chosen = plan.proposals.filter((item) => selected.has(item.field_id));
   if (chosen.length === 0) return;
 
@@ -826,7 +826,8 @@ async function applyPlan(
 
 async function saveSettings(): Promise<void> {
   const token = tokenInput.value.trim();
-  const port = 8765;
+  const current = await send({ kind: "settings.get" });
+  const port = Number(current.settings?.port) || 8765;
   settingsStatus.textContent = "";
   if (!token) {
     settingsStatus.textContent = "Paste the token printed by 'micro-pen serve'.";
@@ -853,10 +854,6 @@ byId("settings-btn").addEventListener("click", openSettings);
 byId("close-settings").addEventListener("click", closeSettings);
 byId("save-settings").addEventListener("click", () => {
   void saveSettings();
-});
-
-fillButton.addEventListener("click", () => {
-  void cmdFill([]);
 });
 
 byId<HTMLFormElement>("composer").addEventListener("submit", (event) => {
@@ -999,9 +996,11 @@ async function init(): Promise<void> {
     
     // Auto-connect to model if available
     try {
-      const result = await send({ kind: "model.chat" });
+      const result = await send({ kind: "runtime.list" });
+      const runtime = result.runtimes?.[0];
+      if (!runtime) throw new Error("No local runtime found.");
       modelConnected = true;
-      addMessage("assistant", `Connected to ${result.model} on ${result.device}.`);
+      addMessage("assistant", `Connected to ${runtime.name || runtime.kind} on ${runtime.device || "unknown"}.`);
       updateModelStatus();
     } catch {
       addMessage("system", "No local model available. Use <code>/model download</code> then <code>/connect</code>.");
