@@ -31,7 +31,12 @@ from .model import (
     create_client,
     ModelError,
 )
-from .model.manager import KNOWN_MODELS
+from .model.manager import (
+    KNOWN_MODELS,
+    current_model_info,
+    resolve_active_model,
+    select_model,
+)
 from .paths import attachments_dir, audit_db_path, data_dir, profile_path
 from .profile.parser import ProfileError, load_profile
 from .protocol import (
@@ -249,10 +254,8 @@ async def _handle_message(app: FastAPI, websocket: WebSocket, message: object) -
             # Create model client if runtime available
             model_client = None
             try:
-                runtimes = detect_runtimes()
-                if runtimes:
-                    runtime = runtimes[0]
-                    model_name = runtime.models[0] if runtime.models else "default"
+                runtime, model_name, _ = resolve_active_model(app.state.model_manager)
+                if runtime is not None and model_name:
                     model_client = create_client(runtime.kind, model_name, runtime.base_url)
             except Exception as e:
                 logger.warning("Failed to create model client: %s", e)
@@ -373,12 +376,20 @@ async def _handle_message(app: FastAPI, websocket: WebSocket, message: object) -
             if not name:
                 await websocket.send_json(envelope("error", request_id, error="Missing model name"))
                 return
-            ok = manager.set_default(name)
-            if ok:
-                default = manager.get_default_model()
-                await websocket.send_json(envelope("model.select", request_id, ok=True, model=default.__dict__ if default else None))
-            else:
+            runtime, runtime_model, ok = select_model(manager, name)
+            if not ok:
                 await websocket.send_json(envelope("error", request_id, error=f"Model not found: {name}"))
+                return
+            info = current_model_info(manager)
+            active = info.get("active")
+            await websocket.send_json(
+                envelope("model.select", request_id, ok=True, model=active, current=info)
+            )
+            return
+
+        if message_type == "model.current":
+            info = current_model_info(app.state.model_manager)
+            await websocket.send_json(envelope("model.current", request_id, **info))
             return
 
         if message_type == "model.remove":
@@ -402,17 +413,23 @@ async def _handle_message(app: FastAPI, websocket: WebSocket, message: object) -
                     )
                     return
 
-                # Select runtime: prefer first local, or specified model
+                # Select active model from the user's persisted choice.
                 model_name = request.model_name
-                runtime = runtimes[0]
-                if model_name:
-                    # Check if model exists in any runtime
+                runtime, active_model, _ = resolve_active_model(app.state.model_manager, runtimes)
+                if not model_name:
+                    model_name = active_model
+                elif runtime is None or model_name not in runtime.models:
                     for r in runtimes:
                         if model_name in r.models:
                             runtime = r
                             break
+                if runtime is None or not model_name:
+                    await websocket.send_json(
+                        envelope("error", request_id, error="No model selected or available in the runtime.")
+                    )
+                    return
 
-                client = create_client(runtime.kind, model_name or runtime.models[0], runtime.base_url, request.force_cpu)
+                client = create_client(runtime.kind, model_name, runtime.base_url, request.force_cpu)
                 loop = asyncio.get_event_loop()
                 response_data = await loop.run_in_executor(
                     app.state.executor,
@@ -442,30 +459,34 @@ async def _handle_message(app: FastAPI, websocket: WebSocket, message: object) -
                 profile = None
             try:
                 request = ChatMessage.model_validate(payload)
-                runtimes = detect_runtimes()
-                if not runtimes:
-                    loop = asyncio.get_event_loop()
+                page_context = request.page_context or ""
+                runtime, model_name, _ = resolve_active_model(app.state.model_manager)
+                loop = asyncio.get_event_loop()
+                if runtime is None or not model_name:
                     reply = await loop.run_in_executor(
                         app.state.executor,
-                        lambda: chat_reply(request.text, profile, data_dir())
+                        lambda: chat_reply(
+                            request.text, profile, data_dir(), page_context=page_context
+                        ),
                     )
                 else:
-                    runtime = runtimes[0]
-                    client = create_client(runtime.kind, runtime.models[0], runtime.base_url)
-                    loop = asyncio.get_event_loop()
-                    
-                    # Support conversation history via _messages field
+                    client = create_client(runtime.kind, model_name, runtime.base_url)
+
+                    # Support conversation history via _messages field (legacy)
                     messages = payload.get("_messages")
                     if messages:
-                        # Use the conversation history
                         reply = await loop.run_in_executor(
                             app.state.executor,
-                            lambda: client.chat_with_history(messages, profile)
+                            lambda: client.chat_with_history(
+                                messages, profile, page_context=page_context
+                            ),
                         )
                     else:
                         reply = await loop.run_in_executor(
                             app.state.executor,
-                            lambda: client.chat(request.text, profile)
+                            lambda: client.chat(
+                                request.text, profile, page_context=page_context
+                            ),
                         )
                 await websocket.send_json(envelope("chat.reply", request_id, reply=reply))
             except ModelError as e:

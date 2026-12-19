@@ -8,7 +8,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..model import ModelClient, ModelError, detect_runtimes, get_runtime_info, create_client
+from ..model import (
+    ModelClient,
+    ModelError,
+    ModelManager,
+    create_client,
+    detect_runtimes,
+    get_runtime_info,
+    resolve_active_model,
+)
 from ..profile.schema import Profile
 
 # Deterministic fallback (from original chat.py)
@@ -41,7 +49,9 @@ DETERMINISTIC_REPLIES = {
 }
 
 
-def _deterministic_reply(text: str, profile: Profile | None, data_dir: Path) -> str:
+def _deterministic_reply(
+    text: str, profile: Profile | None, data_dir: Path, page_context: str = ""
+) -> str:
     """Original deterministic chat logic as fallback."""
     message = (text or "").strip()
     lowered = message.casefold()
@@ -98,6 +108,14 @@ def _deterministic_reply(text: str, profile: Profile | None, data_dir: Path) -> 
             "read-only access to specific folders. Until then I only read your "
             "profile file inside the micro pen data folder."
         )
+
+    if (
+        page_context
+        and "fill" not in lowered
+        and "how do i" not in lowered
+        and any(word in lowered for word in ("page", "about", "this", "content", "summar", "job", "role", "company", "site"))
+    ):
+        return f"Here is what I can see on the current page:\n{page_context[:2000]}"
 
     if "fill" in lowered or "form" in lowered or "page" in lowered:
         return DETERMINISTIC_REPLIES["fill"]
@@ -159,11 +177,12 @@ class ModelChat:
             return self._client
 
         runtimes = detect_runtimes()
-        if not runtimes:
+        runtime, model_name, _ = resolve_active_model(
+            ModelManager(), runtimes
+        )
+        if runtime is None or not model_name:
             return None
 
-        runtime = runtimes[0]
-        model_name = runtime.models[0] if runtime.models else "default"
         try:
             self._client = create_client(runtime.kind, model_name, runtime.base_url)
             self._runtime_info = f"{runtime.name} ({model_name}) on {runtime.device or 'unknown'}"
@@ -171,19 +190,19 @@ class ModelChat:
             self._client = None
         return self._client
 
-    def reply(self, text: str) -> str:
+    def reply(self, text: str, page_context: str = "") -> str:
         """Generate a reply, using model if available, otherwise deterministic."""
         client = self._ensure_client()
         if client:
             try:
-                return client.chat(text, self.profile)
+                return client.chat(text, self.profile, page_context=page_context)
             except ModelError as e:
                 # Log and fall back
                 import logging
                 logging.getLogger(__name__).warning("Model chat failed, using fallback: %s", e)
 
         # Deterministic fallback
-        return _deterministic_reply(text, self.profile, self.data_dir)
+        return _deterministic_reply(text, self.profile, self.data_dir, page_context)
 
     def status(self) -> str:
         """Return model connection status for UI."""
@@ -193,7 +212,9 @@ class ModelChat:
         return "Using deterministic fallback (no local runtime detected)"
 
 
-def chat_reply(text: str, profile: Profile | None, data_dir: Path) -> str:
+def chat_reply(
+    text: str, profile: Profile | None, data_dir: Path, page_context: str = ""
+) -> str:
     """Main entry point - compatible with existing server.py signature."""
     chat = ModelChat(profile, data_dir)
-    return chat.reply(text)
+    return chat.reply(text, page_context=page_context)

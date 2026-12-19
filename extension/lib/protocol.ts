@@ -30,6 +30,7 @@ export type FieldSnapshot = {
 export type PageSnapshot = {
   url: string;
   title: string;
+  content?: string;
   fields: FieldSnapshot[];
 };
 
@@ -140,6 +141,7 @@ export type ModelProposeResponse = {
 export type ChatMessage = {
   text: string;
   profile_summary?: Record<string, unknown> | null;
+  page_context?: string;
 };
 
 export type ChatResponse = {

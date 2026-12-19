@@ -12,6 +12,7 @@ export default defineConfig({
       "scripting",
       ...(browser === "chrome" ? ["sidePanel"] : []),
     ],
+    host_permissions: ["http://*/*", "https://*/*"],
     action: { default_title: "micro pen" },
     ...(browser === "firefox"
       ? {

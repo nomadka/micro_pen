@@ -47,28 +47,31 @@ system.
 | --- | --- |
 | `storage` | Remember the token and port |
 | `tabs` | Identify the active tab and capture its visible area |
-| `activeTab` | Read and fill the page only after you click the icon |
-| `scripting` | Inject the page reader when you click **Fill this page** |
+| `activeTab` | Fallback temporary access to the active tab |
+| `host_permissions` (`http://*/*`, `https://*/*`) | Inject the page reader and read the current page for Fill and page chat |
+| `scripting` | Inject the page reader when you click **Fill** or send a page question |
 | `sidePanel` (Chrome) | Show the Chrome side panel |
 
-The extension does **not** request access to all websites. It gets temporary
-access to the current tab through `activeTab` when you click its toolbar icon.
-If you switch tabs, click the icon again on the tab you want to use.
+The extension requests host access to normal `http` and `https` pages so the
+reader can run on the site you are viewing. Browser pages and internal URLs stay
+off limits. The reader is still injected only on demand after you click **Fill
+this page** or ask a question in the panel; it is not a declared content script.
 
 The page reader collects:
 
 - the page URL and title;
+- a visible page text excerpt (up to about 2,000 characters) so panel chat can
+  answer questions about the current page;
 - visible form field labels, names, ids, placeholders, autocomplete tokens and
   input types;
 - dropdown and radio options;
 - current field values, so the review can account for content already on the
-  page (stage 1 includes them in the snapshot; explicit overwrite rules are a
-  later improvement);
+  page (explicit overwrite rules are a later improvement);
 - nothing else from the page body.
 
-It does not read cookies, local storage, passwords or the page's full text.
-Field values are sent to the local daemon; they are not sent to a website or a
-model in stage 1.
+It does not read cookies, local storage or password fields. Page text and field
+values go to the local daemon (and the local model for page chat); they are not
+sent to the website or to a cloud runtime unless you explicitly opt in.
 
 The token is stored in the extension's local storage. Other extensions cannot
 read it through normal extension APIs, but a compromised browser profile can.

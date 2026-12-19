@@ -338,7 +338,13 @@ async function handle(message: Record<string, any>): Promise<Record<string, any>
     case "model.select": {
       const daemon = await getClient();
       const response = await daemon.request("model.select", { name: message.name });
-      return { ok: response.ok, model: response.model, error: response.error };
+      return { ok: response.ok, model: response.model, current: response.current };
+    }
+
+    case "model.current": {
+      const daemon = await getClient();
+      const response = await daemon.request("model.current");
+      return { ok: true, active: response.active, models: response.models ?? [] };
     }
 
     case "model.remove": {
@@ -369,6 +375,7 @@ async function handle(message: Record<string, any>): Promise<Record<string, any>
         {
           text: String(message.text ?? ""),
           profile_summary: message.profileSummary ?? null,
+          page_context: String(message.page_context ?? ""),
           _messages: message._messages ?? null,
         },
         180000,

@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import urllib.request
 from dataclasses import dataclass, field
@@ -16,8 +17,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from micropen.model.runtime import MODELS_DIR, RuntimeInfo, RuntimeKind, get_runtime_info
-from micropen.paths import data_dir
+from micropen.model.runtime import (
+    RuntimeInfo,
+    RuntimeKind,
+    detect_runtimes,
+    get_runtime_info,
+)
+from micropen.paths import models_dir as default_models_dir
 
 
 @dataclass
@@ -98,9 +104,10 @@ class ModelManager:
     """Manages model files within the micro pen data directory."""
 
     def __init__(self, models_dir: str | None = None):
-        self.models_dir = Path(models_dir or MODELS_DIR)
+        self.models_dir = Path(models_dir or default_models_dir())
         self.models_dir.mkdir(parents=True, exist_ok=True)
         self.registry_path = self.models_dir / "registry.json"
+        self.selection_path = self.models_dir / "selection.json"
         self._registry: dict[str, ModelInfo] = {}
         self._load_registry()
 
@@ -109,26 +116,89 @@ class ModelManager:
             try:
                 data = json.loads(self.registry_path.read_text())
                 for k, v in data.items():
+                    if isinstance(v.get("runtime_kind"), str):
+                        try:
+                            v["runtime_kind"] = RuntimeKind(v["runtime_kind"])
+                        except ValueError:
+                            pass
                     self._registry[k] = ModelInfo(**v)
             except Exception:
                 self._registry = {}
 
     def _save_registry(self) -> None:
-        data = {k: v.__dict__ for k, v in self._registry.items()}
+        data = {
+            k: {**v.__dict__, "runtime_kind": _kind_value(v.runtime_kind)}
+            for k, v in self._registry.items()
+        }
         self.registry_path.write_text(json.dumps(data, indent=2))
+
+    def _load_selection(self) -> str | None:
+        try:
+            data = json.loads(self.selection_path.read_text())
+            value = data.get("runtime_model")
+            return str(value) if value else None
+        except Exception:
+            return None
+
+    def get_selected_runtime_model(self) -> str | None:
+        """The runtime model id the user last selected, if any."""
+        return self._load_selection()
+
+    def set_selected_runtime_model(self, model_name: str | None) -> None:
+        try:
+            if model_name:
+                self.selection_path.write_text(
+                    json.dumps({"runtime_model": model_name}, indent=2)
+                )
+            elif self.selection_path.exists():
+                self.selection_path.unlink()
+        except OSError:
+            pass
 
     def list_models(self) -> list[ModelInfo]:
         """List all managed models."""
         return list(self._registry.values())
 
     def get_model(self, name: str) -> ModelInfo | None:
-        """Get model info by name (key or filename)."""
+        """Get model info by key, filename, display name, or runtime model id."""
         if name in self._registry:
             return self._registry[name]
-        # Try by filename
+        wanted = name.strip().lower()
+        wanted_norm = _norm_model(name)
         for m in self._registry.values():
-            if m.filename == name:
+            if m.filename.lower() == wanted or m.name.lower() == wanted:
                 return m
+            if m.ollama_name and _norm_model(m.ollama_name) == wanted_norm:
+                return m
+        return None
+
+    def _managed_matches(self, model: ModelInfo, runtime_model: str) -> bool:
+        want = _norm_model(runtime_model)
+        if want == _norm_model(derive_ollama_name(model.filename)):
+            return True
+        if model.ollama_name and want == _norm_model(model.ollama_name):
+            return True
+        # Existing Ollama installs may predate stored ollama_name. Match the
+        # short model base (e.g. micro-pen-qwen3-4b) against the filename stem.
+        base = want[len("micro-pen-"):] if want.startswith("micro-pen-") else want
+        stem = _norm_model(Path(model.filename).stem)
+        return len(base) >= 4 and (stem == base or stem.startswith(base + "-"))
+
+    def match_managed(
+        self, runtime_model: str, runtime_kind: RuntimeKind | str | None = None
+    ) -> ModelInfo | None:
+        kind = _kind_value(runtime_kind) if runtime_kind is not None else None
+        for m in self._registry.values():
+            if kind is not None and _kind_value(m.runtime_kind) != kind:
+                continue
+            if self._managed_matches(m, runtime_model):
+                return m
+        return None
+
+    def find_in_runtime(self, model: ModelInfo, runtime_models: Any) -> str | None:
+        for runtime_model in runtime_models:
+            if self._managed_matches(model, runtime_model):
+                return runtime_model
         return None
 
     def get_default_model(self) -> ModelInfo | None:
@@ -151,10 +221,9 @@ class ModelManager:
         # Try to ensure the model is installed in the runtime
         if ensure_in_runtime:
             try:
-                from .runtime import detect_runtimes
                 runtimes = detect_runtimes()
                 for runtime in runtimes:
-                    if runtime.kind == model.runtime_kind:
+                    if _kind_value(runtime.kind) == _kind_value(model.runtime_kind):
                         self.ensure_model_in_runtime(runtime, model.name)
                         break
             except Exception:
@@ -307,8 +376,8 @@ PARAMETER num_ctx 4096
                 f.write(modelfile_content)
                 modelfile_path = f.name
 
-            # Create model name for Ollama (sanitize)
-            ollama_name = f"micro-pen-{model.name.lower().replace(' ', '-').replace('(', '').replace(')', '').replace('_', '-')}"
+            # Stable micro pen name derived from the filename (e.g. micro-pen-qwen3-4b)
+            ollama_name = derive_ollama_name(model.filename)
 
             result = subprocess.run(
                 ["ollama", "create", ollama_name, "-f", modelfile_path],
@@ -342,21 +411,15 @@ PARAMETER num_ctx 4096
         if not model:
             return False
 
-        # Check if model already exists in runtime (by ollama_name or derived name)
-        ollama_name = model.ollama_name
-        if ollama_name and f"{ollama_name}:latest" in runtime.models:
-            return True
-
-        # Also check by derived name pattern
-        derived_name = f"micro-pen-{model.name.lower().replace(' ', '-').replace('(', '').replace(')', '').replace('_', '-')}"
-        if f"{derived_name}:latest" in runtime.models:
-            # Update the stored ollama_name
-            model.ollama_name = derived_name
+        # Check if an equivalent model already exists in the runtime
+        existing = self.find_in_runtime(model, runtime.models)
+        if existing:
+            model.ollama_name = existing
             self._save_registry()
             return True
 
         # Try to install
-        return self.install_model_for_runtime(runtime, model_name)
+        return self.install_model_for_runtime(runtime, model.name)
 
     def get_model_path(self, name: str) -> Path | None:
         """Get the full path to a model file."""
@@ -371,6 +434,174 @@ PARAMETER num_ctx 4096
     def known_models(self) -> dict[str, dict[str, Any]]:
         """Return the catalog of known downloadable models."""
         return KNOWN_MODELS.copy()
+
+
+def _kind_value(kind: Any) -> str:
+    return str(getattr(kind, "value", kind))
+
+
+def _norm_model(name: str) -> str:
+    base = str(name).strip().lower().split("/")[-1]
+    if base.endswith(":latest"):
+        base = base[: -len(":latest")]
+    return base.replace("_", "-")
+
+
+def derive_ollama_name(filename: str) -> str:
+    """Derive a stable Ollama model name from a GGUF filename."""
+    stem = Path(filename).stem.lower()
+    parts = [
+        part
+        for part in stem.split("-")
+        if part not in {"instruct", "it", "chat", "base", "gguf"}
+        and not re.fullmatch(r"q\d+.*", part)
+    ]
+    return "micro-pen-" + ("-".join(parts) or stem)
+
+
+def _short_label(name: str) -> str:
+    return re.split(r"\s+[\(\-]", name, maxsplit=1)[0].strip() or name
+
+
+def resolve_active_model(
+    manager: ModelManager, runtimes: list[RuntimeInfo] | None = None
+) -> tuple[RuntimeInfo | None, str | None, ModelInfo | None]:
+    """Return (runtime, runtime_model_id, managed_model) for the active selection."""
+    runtimes = detect_runtimes() if runtimes is None else runtimes
+    if not runtimes:
+        return None, None, None
+
+    selected = manager.get_selected_runtime_model()
+    if selected:
+        selected_norm = _norm_model(selected)
+        for runtime in runtimes:
+            for mid in runtime.models:
+                if _norm_model(mid) == selected_norm:
+                    return runtime, mid, manager.match_managed(mid, runtime.kind)
+
+    default = manager.get_default_model()
+    if default:
+        for runtime in runtimes:
+            if _kind_value(runtime.kind) != _kind_value(default.runtime_kind):
+                continue
+            for mid in runtime.models:
+                if manager._managed_matches(default, mid):
+                    return runtime, mid, default
+
+    for runtime in runtimes:
+        if runtime.models:
+            mid = runtime.models[0]
+            return runtime, mid, manager.match_managed(mid, runtime.kind)
+    return runtimes[0], None, None
+
+
+def current_model_info(
+    manager: ModelManager, runtimes: list[RuntimeInfo] | None = None
+) -> dict[str, Any]:
+    """Describe the active model and every switchable model for the UI."""
+    runtimes = detect_runtimes() if runtimes is None else runtimes
+    runtime, model_id, managed = resolve_active_model(manager, runtimes)
+
+    models: list[dict[str, Any]] = []
+    for r in runtimes:
+        for mid in r.models:
+            m = manager.match_managed(mid, r.kind)
+            label = m.name if m else mid
+            models.append(
+                {
+                    "id": mid,
+                    "label": label,
+                    "short_label": _short_label(label),
+                    "runtime_kind": _kind_value(r.kind),
+                    "runtime_name": r.name,
+                    "device": r.device,
+                    "size_bytes": m.size_bytes if m else None,
+                    "managed": m is not None,
+                    "installed": True,
+                    "active": runtime is not None and r is runtime and mid == model_id,
+                }
+            )
+    for m in manager.list_models():
+        if any(manager._managed_matches(m, e["id"]) for e in models if e.get("installed")):
+            continue
+        label = m.name
+        models.append(
+            {
+                "id": m.filename,
+                "label": label,
+                "short_label": _short_label(label),
+                "runtime_kind": _kind_value(m.runtime_kind),
+                "runtime_name": None,
+                "device": None,
+                "size_bytes": m.size_bytes,
+                "managed": True,
+                "installed": False,
+                "active": False,
+            }
+        )
+
+    active = None
+    if runtime is not None and model_id is not None:
+        label = managed.name if managed else model_id
+        active = {
+            "id": model_id,
+            "label": label,
+            "short_label": _short_label(label),
+            "runtime_kind": _kind_value(runtime.kind),
+            "runtime_name": runtime.name,
+            "device": runtime.device,
+            "managed": managed is not None,
+        }
+    return {"active": active, "models": models}
+
+
+def select_model(
+    manager: ModelManager, name: str, runtimes: list[RuntimeInfo] | None = None
+) -> tuple[RuntimeInfo | None, str | None, bool]:
+    """Select a managed or runtime model by id/name and persist the choice."""
+    runtimes = detect_runtimes() if runtimes is None else runtimes
+    managed = manager.get_model(name)
+
+    if managed is None:
+        wanted = _norm_model(name)
+        for runtime in runtimes:
+            for mid in runtime.models:
+                if _norm_model(mid) == wanted:
+                    manager.set_selected_runtime_model(mid)
+                    matched = manager.match_managed(mid, runtime.kind)
+                    if matched:
+                        manager.set_default(matched.name, ensure_in_runtime=False)
+                    return runtime, mid, True
+        return None, None, False
+
+    manager.set_default(managed.name, ensure_in_runtime=False)
+    runtime_match: RuntimeInfo | None = None
+    runtime_model: str | None = None
+    for runtime in runtimes:
+        if _kind_value(runtime.kind) != _kind_value(managed.runtime_kind):
+            continue
+        found = manager.find_in_runtime(managed, runtime.models)
+        if found:
+            runtime_match, runtime_model = runtime, found
+            break
+    if runtime_model is None:
+        for runtime in runtimes:
+            if _kind_value(runtime.kind) != _kind_value(managed.runtime_kind):
+                continue
+            if manager.ensure_model_in_runtime(runtime, managed.name):
+                fresh = detect_runtimes()
+                for fr in fresh:
+                    if _kind_value(fr.kind) != _kind_value(managed.runtime_kind):
+                        continue
+                    found = manager.find_in_runtime(managed, fr.models)
+                    if found:
+                        runtime_match, runtime_model = fr, found
+                        break
+            break
+    if runtime_model:
+        manager.set_selected_runtime_model(runtime_model)
+        return runtime_match, runtime_model, True
+    return None, None, False
 
 
 def create_manager() -> ModelManager:

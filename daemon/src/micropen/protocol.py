@@ -39,6 +39,7 @@ class FieldSnapshot(BaseModel):
 class PageSnapshot(BaseModel):
     url: str = ""
     title: str = ""
+    content: str = ""
     fields: list[FieldSnapshot] = Field(default_factory=list)
 
 
@@ -130,6 +131,7 @@ class ChatMessage(BaseModel):
     """Free-form chat message."""
     text: str
     profile_summary: dict[str, Any] | None = None
+    page_context: str = ""
 
 
 class ChatResponse(BaseModel):

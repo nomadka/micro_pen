@@ -11,7 +11,13 @@ It only returns structured proposals that Python validates.
 """
 
 from .client import ModelClient, ModelError, ModelProposal, create_client
-from .manager import ModelManager, ModelInfo
+from .manager import (
+    ModelManager,
+    ModelInfo,
+    current_model_info,
+    resolve_active_model,
+    select_model,
+)
 from .runtime import RuntimeKind, detect_runtimes, get_runtime_info
 
 __all__ = [
@@ -21,6 +27,9 @@ __all__ = [
     "create_client",
     "ModelManager",
     "ModelInfo",
+    "current_model_info",
+    "resolve_active_model",
+    "select_model",
     "RuntimeKind",
     "detect_runtimes",
     "get_runtime_info",

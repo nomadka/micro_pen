@@ -305,9 +305,15 @@ function collect(): PageSnapshot {
     });
   }
 
+  const pageText = (document.body?.innerText || document.body?.textContent || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 2000);
+
   return {
     url: location.href,
     title: document.title,
+    content: pageText,
     fields,
   };
 }

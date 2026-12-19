@@ -145,10 +145,10 @@ worker, opens the panel page and sends real extension messages to the daemon.
 Set `CHROMIUM=/path/to/binary` if the browser is not on `PATH`. Firefox has no
 equivalent CDP check; use `web-ext lint` plus a manual load.
 
-`reader_smoke.py` goes further: it serves a local form, makes a temporary copy
-of the Chrome build with a test-only `http://127.0.0.1/*` host permission,
-injects `reader.js`, gets a real plan from the daemon, applies it, and checks
-the DOM values. Production builds keep `activeTab`-only access.
+`reader_smoke.py` goes further: it serves a local form, loads the production
+Chrome build (checking its `http://*/*` and `https://*/*` host permissions),
+injects `reader.js`, checks field metadata and page text collection, and gets a
+real plan from the daemon.
 
 ### How the extension fits together
 

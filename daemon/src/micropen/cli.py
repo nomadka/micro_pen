@@ -423,9 +423,13 @@ def _model_cmd(args) -> int:
         return _model_add(args, manager)
 
     if args.model_command == "select":
-        if manager.set_default(args.name):
+        from .model.manager import select_model
+
+        runtime, runtime_model, ok = select_model(manager, args.name)
+        if ok:
             m = manager.get_default_model()
-            print(f"Default model: {m.name}" if m else "Default set")
+            name = m.name if m else runtime_model or args.name
+            print(f"Default model: {name}")
             return 0
         print(f"Model not found: {args.name}")
         return 1

@@ -293,6 +293,11 @@ def chrome_smoke(daemon: Daemon) -> None:
 
         worker = wait_for(extension_worker, 20, "micro pen service worker")
         extension_id = worker["url"].split("/")[2]
+        host_permissions = cdp_eval(
+            worker["webSocketDebuggerUrl"],
+            "chrome.runtime.getManifest().host_permissions",
+        )
+        assert {"http://*/*", "https://*/*"} <= set(host_permissions or [])
         cdp_eval(
             worker["webSocketDebuggerUrl"],
             f"chrome.storage.local.set({{token: '', port: {daemon.port}}})",
@@ -320,6 +325,8 @@ def chrome_smoke(daemon: Daemon) -> None:
                           hasSettingsButton: !!document.getElementById('settings-btn'),
                           settingsVisible: !document.getElementById('settings').classList.contains('hidden'),
                           hasTokenInput: !!document.getElementById('token'),
+                          hasModelBar: !!document.getElementById('model-btn'),
+                          modelName: document.getElementById('model-name')?.textContent || '',
                           messageCount: document.querySelectorAll('#messages .msg').length,
                         }))()
                         """,
@@ -333,6 +340,7 @@ def chrome_smoke(daemon: Daemon) -> None:
         assert panel_ui["hasSettingsButton"], panel_ui
         assert panel_ui["settingsVisible"], panel_ui
         assert panel_ui["hasTokenInput"], panel_ui
+        assert panel_ui["hasModelBar"], panel_ui
 
         saved = cdp_eval(
             panel["webSocketDebuggerUrl"],
@@ -355,6 +363,23 @@ def chrome_smoke(daemon: Daemon) -> None:
             """,
         )
         assert saved["ok"], saved
+        model_ui = cdp_eval(
+            panel["webSocketDebuggerUrl"],
+            """
+            (() => {
+              const name = document.getElementById('model-name').textContent;
+              const device = document.getElementById('model-device');
+              document.getElementById('model-btn').click();
+              const pickerOpened = !document.getElementById('model-overlay').classList.contains('hidden');
+              document.getElementById('close-models').click();
+              const pickerClosed = document.getElementById('model-overlay').classList.contains('hidden');
+              return { name, device: device.textContent, deviceHidden: device.hidden, pickerOpened, pickerClosed };
+            })()
+            """,
+        )
+        assert model_ui["name"], model_ui
+        assert model_ui["pickerOpened"] and model_ui["pickerClosed"], model_ui
+        print("chrome extension: model indicator and switcher ok")
         toggled = cdp_eval(
             panel["webSocketDebuggerUrl"],
             """

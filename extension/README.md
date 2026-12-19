@@ -1,8 +1,9 @@
 # micro pen extension
 
-The browser side of micro pen: a review-first fill panel for Chrome and
-Firefox. It connects to the local daemon over `ws://127.0.0.1:<port>` and only
-reads a page after you click **Fill this page**.
+The browser side of micro pen: a review-first fill panel and page chat for
+Chrome and Firefox. It connects to the local daemon over
+`ws://127.0.0.1:<port>` and only reads a page when you click **Fill** or ask
+about the current page in chat.
 
 ## Build
 
@@ -27,17 +28,18 @@ See the repository [README](../README.md) and
 
 - `entrypoints/background.ts` owns the WebSocket, token/port settings and tab
   coordination.
-- `entrypoints/reader.ts` is injected on demand with `activeTab` + `scripting`.
-  It collects field metadata and applies approved actions.
+- `entrypoints/reader.ts` is injected on demand with `scripting`. It collects
+  field metadata and a visible page text excerpt, and applies approved actions.
 - `entrypoints/panel/` is the side panel / sidebar UI, written with plain
   TypeScript and DOM APIs.
 - `lib/protocol.ts` mirrors the daemon's wire types.
 
 ## Permissions
 
-`storage`, `tabs`, `activeTab`, `scripting`, and `sidePanel` on Chrome. No
-access to all websites is requested; access is granted per tab when you click
-the toolbar icon.
+`storage`, `tabs`, `activeTab`, `scripting`, and `sidePanel` on Chrome.
+`host_permissions` covers normal `http://*/*` and `https://*/*` pages so the
+reader can run on the current page for fill and page chat; browser internal
+pages remain blocked.
 
 ## Notes
 

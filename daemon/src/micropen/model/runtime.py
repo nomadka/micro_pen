@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import socket
 import subprocess
 import urllib.error
@@ -71,6 +72,28 @@ def _http_get_json(url: str, timeout: float = 3.0) -> dict[str, Any] | None:
         return None
 
 
+def _detect_ollama_device(base_url: str) -> str:
+    """Report whether Ollama is using VRAM or CPU.
+
+    /api/ps shows the currently loaded models with a size_vram field. When no
+    model is loaded yet, fall back to checking whether an NVIDIA GPU is present.
+    """
+    ps = _http_get_json(f"{base_url}/api/ps")
+    if ps is not None:
+        loaded = ps.get("models") or []
+        if loaded:
+            return "vram" if any(int(m.get("size_vram") or 0) > 0 for m in loaded) else "cpu"
+    nvidia = shutil.which("nvidia-smi")
+    if nvidia:
+        try:
+            result = subprocess.run([nvidia, "-L"], capture_output=True, text=True, timeout=2)
+            if result.returncode == 0 and result.stdout.strip():
+                return "vram"
+        except Exception:
+            pass
+    return "cpu"
+
+
 def _check_ollama(base_url: str) -> RuntimeInfo | None:
     data = _http_get_json(f"{base_url}/api/tags")
     if not data:
@@ -85,7 +108,7 @@ def _check_ollama(base_url: str) -> RuntimeInfo | None:
         name="Ollama",
         version=version,
         models=models,
-        device="cuda",  # Ollama auto-detects; we assume GPU if available
+        device=_detect_ollama_device(base_url),
         requires_warning=False,
     )
 

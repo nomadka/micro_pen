@@ -1,13 +1,13 @@
 """Extended Chrome smoke test for the injected page reader.
 
-This check uses a local form and a temporary copy of the Chrome build with a
-test-only host permission. Production builds keep `activeTab`-only access.
+This check uses a local form and the production Chrome build, which requests
+host access to normal http/https pages.
 
     python scripts/reader_smoke.py
 
 It verifies that reader.js:
 
-- collects labels, kinds and real dropdown/radio options;
+- collects labels, kinds, real dropdown/radio options and visible page text;
 - produces a daemon plan for the page;
 - applies text, textarea, date, select and radio actions;
 - leaves the consent checkbox and file input alone;
@@ -90,7 +90,6 @@ def main() -> int:
     daemon.start()
     server = None
     browser = None
-    test_build = ROOT / "extension/.output/chrome-reader-test"
     profile = None
     log = None
     site = None
@@ -103,11 +102,8 @@ def main() -> int:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         page_url = f"http://127.0.0.1:{site_port}/form.html"
 
-        shutil.rmtree(test_build, ignore_errors=True)
-        shutil.copytree(CHROME_BUILD, test_build)
-        manifest = json.loads((test_build / "manifest.json").read_text(encoding="utf-8"))
-        manifest["host_permissions"] = ["http://127.0.0.1/*"]
-        (test_build / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        manifest = json.loads((CHROME_BUILD / "manifest.json").read_text(encoding="utf-8"))
+        assert {"http://*/*", "https://*/*"} <= set(manifest.get("host_permissions", []))
 
         debug_port = free_port()
         profile = Path(tempfile.mkdtemp(prefix="micro-pen-reader-chrome-"))
@@ -119,8 +115,8 @@ def main() -> int:
                 "--no-sandbox",
                 "--disable-gpu",
                 f"--user-data-dir={profile}",
-                f"--disable-extensions-except={test_build}",
-                f"--load-extension={test_build}",
+                f"--disable-extensions-except={CHROME_BUILD}",
+                f"--load-extension={CHROME_BUILD}",
                 f"--remote-debugging-port={debug_port}",
                 "about:blank",
             ],
@@ -183,7 +179,9 @@ def main() -> int:
         assert by_label["Country"]["kind"] == "select"
         assert by_label["Gender"]["kind"] == "radio"
         assert len(by_label["Gender"]["options"]) == 2
-        print("reader: 10 fields, select and radio options collected")
+        assert "Job application" in snapshot["content"]
+        assert "Upload your CV" in snapshot["content"]
+        print("reader: 10 fields, options and page text collected")
 
         with connect(
             f"ws://127.0.0.1:{daemon.port}/ws",
@@ -246,7 +244,6 @@ def main() -> int:
         if server:
             server.shutdown()
         daemon.stop()
-        shutil.rmtree(test_build, ignore_errors=True)
         if log:
             log.close()
         if profile:
